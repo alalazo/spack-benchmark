@@ -21,6 +21,9 @@ where = ["src"]
 spack_solver_benchmark = [
     "spack-solver-benchmark/solver_benchmark/cmd/data/*.txt",
     "spack-solver-benchmark/solver_benchmark/benchmarks/*.py",
+    "suites/*/suite.py",
+    "suites/*/config/*.yaml",
+    "suites/*/compilers/spack.*",
 ]
 
 [tool.black]

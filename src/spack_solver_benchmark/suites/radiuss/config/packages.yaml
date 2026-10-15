@@ -1,0 +1,6 @@
+packages:
+  glibc:
+    buildable: false
+    externals:
+    - spec: glibc@2.39
+      prefix: /usr

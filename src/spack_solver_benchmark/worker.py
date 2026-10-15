@@ -1,57 +1,62 @@
 # Copyright Spack Project Developers. See COPYRIGHT file for details.
 #
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
-"""Worker function for the ``solve-benchmark`` command.
+"""Functions run in the worker processes of ``spack solve-benchmark run``.
 
 This lives in the importable ``spack_solver_benchmark`` package (rather than in the
 Spack extension command module) so it can be re-imported by name in worker
-processes. ``multiprocessing`` pickles the pool target by reference, and under the
-``forkserver``/``spawn`` start methods each worker must import the target's module
-from scratch. The command module is loaded by Spack under a synthetic
-``spack.extensions.*`` name that no fresh interpreter can import, so the target
-cannot live there.
+processes. ``multiprocessing`` pickles the target by reference, and under the
+``forkserver`` start method each worker must import the target's module from scratch.
+The command module is loaded by Spack under a synthetic ``spack.extensions.*`` name
+that no fresh interpreter can import, so the target cannot live there.
 """
-import sys
-from typing import List, Tuple
 
-import spack.context
+from typing import Any, Dict, NamedTuple, Tuple
+
 import spack.solver.asp as asp
 import spack.spec
-import spack.util.timer
 
-#: (spec, hash, iteration, setup, load, ground, solve, total, deps)
-Record = Tuple[str, str, int, float, float, float, float, float, int]
-
-
-def _clear_repo_modules() -> None:
-    """Clear all spack_repo.* modules from sys.modules to force reimport."""
-    to_delete = [name for name in sys.modules if name.startswith("spack_repo.")]
-    for name in to_delete:
-        del sys.modules[name]
+from . import isolation
+from .results import PHASES
+from .suite import load_suite
 
 
-def run_single_solve(inputs: Tuple[List[spack.spec.Spec], int, bool]) -> Record:
-    specs, i, clear_repo_modules = inputs
-    if clear_repo_modules:
-        _clear_repo_modules()
-    context = spack.context.default()
+def warmup(payload: Tuple[str, str, str]) -> Dict[str, Any]:
+    """Prepare the run directory, and warm its misc cache.
+
+    Returns the inputs of the problem that come from the host and the builtin checkout.
+    """
+    suite_path, run_dir, builtin = payload
+    suite = load_suite(suite_path)
+    isolation.copy_compilers(suite, run_dir)
+    context = isolation.bind(suite, run_dir, builtin)
+    isolation.warm_misc_cache(context)
+    return isolation.describe(context)
+
+
+class SampleRequest(NamedTuple):
+    #: Path to the suite directory
+    suite: str
+    #: Directory with the store and misc cache of the run
+    run_dir: str
+    #: Checkout of spack-packages the recipes are read from
+    builtin: str
+    #: Name of the benchmark
+    benchmark: str
+
+
+def solve(request: SampleRequest) -> Dict[str, Any]:
+    """Solve a benchmark once, and check its invariants."""
+    suite = load_suite(request.suite)
+    benchmark = suite.benchmarks[request.benchmark]
+    context = isolation.bind(suite, request.run_dir, request.builtin)
     solver = asp.Solver(context=context)
-    result, timer, _ = solver.driver.solve(
-        asp.SpackSolverSetup(context=context),
-        specs,
-        reuse=solver.selector.reusable_specs(specs),
-    )
-    assert isinstance(timer, spack.util.timer.Timer)
-    timer.stop()
-    spec_hash = result.specs[0].dag_hash() if result.specs else ""
-    return (
-        str(specs[0]),
-        spec_hash,
-        i,
-        timer.duration("setup"),
-        timer.duration("load"),
-        timer.duration("ground"),
-        timer.duration("solve"),
-        timer.duration(),
-        len(result.possible_dependencies),
-    )
+    result, timer, _ = solver.solve_with_stats([spack.spec.Spec(benchmark.spec)])
+    roots = result.specs
+    timers = {phase: timer.duration(phase) for phase in PHASES}
+    timers["total"] = timer.duration()
+    return {
+        "timers": [timers],
+        "hashes": [root.dag_hash() for root in roots],
+        "failures": [msg for check in benchmark.invariants if (msg := check(roots))],
+    }

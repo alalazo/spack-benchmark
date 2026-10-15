@@ -4,3 +4,4 @@ __pycache__
 pyrightconfig.json
 .venv
 build/
+.spack-env

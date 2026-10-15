@@ -1,0 +1,98 @@
+# Copyright Spack Project Developers. See COPYRIGHT file for details.
+#
+# SPDX-License-Identifier: (Apache-2.0 OR MIT)
+"""End-to-end tests of ``spack solve-benchmark run``, reading recipes from the builtin repository
+of the Spack running the tests.
+"""
+
+import shutil
+
+import pytest
+
+import spack.main
+import spack.repo
+import spack.util.git
+
+import spack_solver_benchmark.suite
+from spack_solver_benchmark.results import read
+
+SUITE_PY = """
+from spack_solver_benchmark.suite import Suite, satisfies
+SUITE = Suite(description="statuses", platforms=["linux"])
+SUITE.add(name="ok", spec="libpng", invariants=[satisfies("libpng %c=gcc@14.4.0")])
+SUITE.add(name="timeout", spec="zlib-ng", timeout=0.1)
+SUITE.add(name="wrong", spec="zlib-ng", invariants=[satisfies("zlib-ng@:0.1")])
+SUITE.add(name="unsat", spec="zlib-ng@99999")
+"""
+
+solve_benchmark = spack.main.SpackCommand("solve-benchmark")
+
+
+@pytest.fixture
+def statuses_suite(tmp_path, monkeypatch):
+    """A suite with one benchmark per sample status, using the config of radiuss."""
+    radiuss = spack_solver_benchmark.suite.find_suite("radiuss")
+    suites = tmp_path / "suites"
+    shutil.copytree(radiuss.path, suites / "statuses", ignore=shutil.ignore_patterns("*.py"))
+    (suites / "statuses" / "suite.py").write_text(SUITE_PY)
+    monkeypatch.setattr(spack_solver_benchmark.suite, "SUITES_DIR", str(suites))
+    monkeypatch.setenv("SPACK_SOLVER_RANDOMIZATION", "1")
+    return "statuses"
+
+
+def test_run_records_each_status(statuses_suite, tmp_path):
+    output = str(tmp_path / "a.json")
+    out = solve_benchmark("run", statuses_suite, "-n", "2", "-o", output, fail_on_error=False)
+    assert solve_benchmark.returncode == 1
+    assert "3 samples not ok" in out
+
+    metadata, samples = read(output)
+    assert metadata["suite"] == "statuses"
+    assert metadata["scopes"] == [
+        "_builtin",
+        "defaults:base",
+        "defaults:linux",
+        "defaults",
+        "suite",
+        "run",
+    ]
+    builtin_repo = spack.repo.PATH.get_repo("builtin").root
+    git = spack.util.git.git(required=True)
+    assert metadata["builtin_repo"] == builtin_repo
+    assert metadata["builtin"] == git("-C", builtin_repo, "rev-parse", "HEAD", output=str).strip()
+
+    by_name = {s["benchmark"]: s for s in samples}
+    assert {name: s["status"] for name, s in by_name.items()} == {
+        "ok": "ok",
+        "timeout": "timeout",
+        "wrong": "invariant-failed",
+        "unsat": "error",
+    }
+    assert by_name["wrong"]["message"] == "zlib-ng does not satisfy 'zlib-ng@:0.1'"
+    assert len(by_name["ok"]["hashes"]) == 1
+    assert by_name["ok"]["timers"][0]["total"] > 0
+
+
+def test_run_filter(statuses_suite, tmp_path):
+    output = str(tmp_path / "a.json")
+    solve_benchmark("run", statuses_suite, "--filter", "^ok$", "-r", "2", "-o", output)
+    _, samples = read(output)
+    assert [s["benchmark"] for s in samples] == ["ok", "ok"]
+    assert len({tuple(s["hashes"]) for s in samples}) == 1
+
+
+def test_run_refuses_unsupported_platform(statuses_suite, tmp_path):
+    suite_py = tmp_path / "suites" / statuses_suite / "suite.py"
+    suite_py.write_text(SUITE_PY.replace('platforms=["linux"]', 'platforms=["darwin"]'))
+    solve_benchmark("run", statuses_suite, "-o", str(tmp_path / "a.json"), fail_on_error=False)
+    assert "suite statuses supports darwin, this host is linux" in str(solve_benchmark.error)
+    assert not (tmp_path / "a.json").exists()
+
+
+def test_run_refuses_builtin_that_is_not_a_checkout(statuses_suite, tmp_path):
+    output = tmp_path / "a.json"
+    solve_benchmark(
+        "run", statuses_suite, "--builtin", str(tmp_path), "-o", str(output), fail_on_error=False
+    )
+    assert f"{tmp_path} is not a git checkout of spack-packages" in str(solve_benchmark.error)
+    assert not output.exists()

@@ -1,0 +1,220 @@
+# Copyright Spack Project Developers. See COPYRIGHT file for details.
+#
+# SPDX-License-Identifier: (Apache-2.0 OR MIT)
+"""Comparison of two result files of ``spack solve-benchmark run``."""
+
+from typing import Any, Dict, List, Set, Tuple
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+from scipy.stats import wilcoxon
+
+from .results import OK, PHASES, ResultsError, read
+
+TIMING_COLS = [*PHASES, "total"]
+ALPHA = 0.05
+
+#: Metadata that must be equal for two result files to be comparable, with its description
+COMPARABLE = (("suite", "suite"), ("builtin", "builtin ref"), ("arch", "arch"))
+
+Samples = List[Dict[str, Any]]
+
+
+def check_comparable(before: Dict[str, Any], after: Dict[str, Any]) -> None:
+    """Raise if the two result files did not solve the same problems."""
+    for key, label in COMPARABLE:
+        if before.get(key) != after.get(key):
+            raise ResultsError(f"{label} differs: {before.get(key)} vs {after.get(key)}")
+
+
+def timings(samples: Samples) -> pd.DataFrame:
+    """Phase durations of the ok samples, summed over the driver calls of each sample."""
+    rows = [
+        {"benchmark": s["benchmark"], **{c: sum(t[c] for t in s["timers"]) for c in TIMING_COLS}}
+        for s in samples
+        if s["status"] == OK
+    ]
+    return pd.DataFrame(rows, columns=["benchmark", *TIMING_COLS])
+
+
+def _statuses(samples: Samples) -> Dict[str, Set[str]]:
+    result: Dict[str, Set[str]] = {}
+    for s in samples:
+        result.setdefault(s["benchmark"], set()).add(s["status"])
+    return result
+
+
+def _solutions(samples: Samples) -> Dict[str, Set[Tuple[str, ...]]]:
+    result: Dict[str, Set[Tuple[str, ...]]] = {}
+    for s in samples:
+        if s["status"] == OK:
+            result.setdefault(s["benchmark"], set()).add(tuple(s["hashes"]))
+    return result
+
+
+def status_changes(before: Samples, after: Samples) -> List[str]:
+    """Benchmarks whose set of sample statuses differs between the two files."""
+    b, a = _statuses(before), _statuses(after)
+    return [
+        f"`{name}`: {', '.join(sorted(b.get(name, {'missing'})))} -> "
+        f"{', '.join(sorted(a.get(name, {'missing'})))}"
+        for name in sorted(b.keys() | a.keys())
+        if b.get(name) != a.get(name)
+    ]
+
+
+def ties(samples: Samples) -> List[str]:
+    """Benchmarks with more than one solution among their ok samples."""
+    return [name for name, hashes in sorted(_solutions(samples).items()) if len(hashes) > 1]
+
+
+def hash_changes(before: Samples, after: Samples) -> List[str]:
+    """Benchmarks whose ok samples share no solution between the two files."""
+    b, a = _solutions(before), _solutions(after)
+    return [
+        f"`{name}`: {_hashes_str(b[name])} -> {_hashes_str(a[name])}"
+        for name in sorted(b.keys() & a.keys())
+        if b[name].isdisjoint(a[name])
+    ]
+
+
+def _hashes_str(solutions: Set[Tuple[str, ...]]) -> str:
+    return ", ".join(sorted(" ".join(f"`{h[:7]}`" for h in hashes) for hashes in solutions))
+
+
+def compare(before_path: str, after_path: str, *, plot: str, share_y: bool = True) -> int:
+    """Print a markdown report comparing two result files, and write a plot.
+
+    Returns 1 if a benchmark changed solution, 0 otherwise.
+    """
+    before_meta, before_samples = read(before_path)
+    after_meta, after_samples = read(after_path)
+    for path, metadata in ((before_path, before_meta), (after_path, after_meta)):
+        if metadata.get("builtin_dirty"):
+            raise ResultsError(f"{path} was run on a builtin checkout with uncommitted changes")
+    check_comparable(before_meta, after_meta)
+
+    print("## Status changes\n")
+    _print_items(status_changes(before_samples, after_samples))
+
+    print("## Hash changes\n")
+    changed = hash_changes(before_samples, after_samples)
+    _print_items(changed)
+
+    print("## Ties between optimal solutions\n")
+    _print_items(
+        [f"`{name}` in `{before_path}`" for name in ties(before_samples)]
+        + [f"`{name}` in `{after_path}`" for name in ties(after_samples)]
+    )
+
+    before_df, after_df = timings(before_samples), timings(after_samples)
+    common = sorted(set(before_df["benchmark"]) & set(after_df["benchmark"]))
+    print("## Performance comparison\n")
+    if common:
+        before_df = before_df[before_df["benchmark"].isin(common)]
+        after_df = after_df[after_df["benchmark"].isin(common)]
+        significant = _performance(before_df, after_df)
+        print(f"\n<!-- generating plot: {plot} -->")
+        _plot(before_df, after_df, significant, plot=plot, share_y=share_y)
+    else:
+        print("No benchmark has ok samples in both files.")
+    return 1 if changed else 0
+
+
+def _print_items(items: List[str]) -> None:
+    for item in items:
+        print(f"* {item}")
+    if not items:
+        print("None.")
+    print()
+
+
+def _performance(before_df: pd.DataFrame, after_df: pd.DataFrame) -> Dict[str, Tuple[str, float]]:
+    significant: Dict[str, Tuple[str, float]] = {}
+    before = before_df.groupby("benchmark")[TIMING_COLS].median()
+    after = after_df.groupby("benchmark")[TIMING_COLS].median()
+
+    for field in TIMING_COLS:
+        comparison = pd.DataFrame({"median_before": before[field], "median_after": after[field]})
+        comparison["ratio"] = comparison["median_after"] / comparison["median_before"]
+        comparison["change_percent"] = (comparison["ratio"] - 1) * 100
+
+        # Null hypothesis: the median of the log of ratios is 0, i.e. no change
+        log_ratios = np.log(comparison["ratio"].to_numpy())
+        test_improvement = wilcoxon(log_ratios, alternative="less")
+        test_regression = wilcoxon(log_ratios, alternative="greater")
+
+        if test_improvement.pvalue < ALPHA:
+            result = "improvement"
+            significant[field] = (result, test_improvement.pvalue)
+        elif test_regression.pvalue < ALPHA:
+            result = "regression"
+            significant[field] = (result, test_regression.pvalue)
+        else:
+            result = "not significant"
+
+        print(
+            f"**{field}**: {result} (p_improvement = {test_improvement.pvalue:.4f}, "
+            f"p_regression = {test_regression.pvalue:.4f})"
+        )
+        print(comparison.round(2).to_markdown())
+        print()
+
+    print("## Summary\n" f"Statistically significant ({len(significant)} fields):")
+    for field, (result, p_value) in significant.items():
+        print(f"* {field}: {result} (p = {p_value:.4f})")
+    return significant
+
+
+def _plot(
+    before_df: pd.DataFrame,
+    after_df: pd.DataFrame,
+    significant: Dict[str, Tuple[str, float]],
+    *,
+    plot: str,
+    share_y: bool,
+) -> None:
+    combined = pd.concat([before_df.assign(source=0), after_df.assign(source=1)])
+    df = combined.groupby(["benchmark", "source"])[TIMING_COLS].describe()
+
+    fig = plt.figure(figsize=(20, 10), layout="constrained")
+    setup_ax = plt.subplot2grid((2, 3), (1, 0), fig=fig)
+    sharey = setup_ax if share_y else None
+
+    axes = {
+        "total": plt.subplot2grid((2, 3), (0, 0), colspan=3, fig=fig),
+        "setup": setup_ax,
+        "ground": plt.subplot2grid((2, 3), (1, 1), fig=fig, sharey=sharey),
+        "solve": plt.subplot2grid((2, 3), (1, 2), fig=fig, sharey=sharey),
+    }
+
+    for col, ax in axes.items():
+        col_stats = df.xs(col, level=0, axis=1)
+        medians = col_stats["50%"].unstack(level="source")
+        mins = col_stats["min"].unstack(level="source")
+        maxs = col_stats["max"].unstack(level="source")
+        error_bars = np.stack(((medians - mins).T, (maxs - medians).T), axis=1)
+        details = significant.get(col, None)
+        if details is not None:
+            title = f"**{col.capitalize()} ({details[0]})**"
+        else:
+            title = f"{col.capitalize()} (not significant)"
+
+        medians.plot(
+            ax=ax,
+            kind="bar",
+            width=0.9,
+            title=title,
+            yerr=error_bars,
+            capsize=3 if col == "total" else 1,
+            error_kw={"capthick": 1, "elinewidth": 0.5},
+            alpha=0.7,
+        )
+
+        ax.set(xlabel=None, ylabel="Time [s]")
+        ax.legend(["before", "after"])
+        ax.grid(True, axis="y")
+        plt.setp(ax.get_xticklabels(), rotation=90)
+
+    plt.savefig(plot)

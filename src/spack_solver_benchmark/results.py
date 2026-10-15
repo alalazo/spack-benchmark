@@ -1,0 +1,83 @@
+# Copyright Spack Project Developers. See COPYRIGHT file for details.
+#
+# SPDX-License-Identifier: (Apache-2.0 OR MIT)
+"""Result files of ``spack solve-benchmark run``.
+
+A result file has one JSON record per line. The first record holds the metadata of the run, each
+of the following ones a sample, appended as soon as the sample completes.
+"""
+
+import json
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+#: Version of the result file format
+FORMAT = 1
+
+#: Phases timed by the solver driver
+PHASES = ("setup", "load", "ground", "solve")
+
+#: Statuses of a sample
+OK, TIMEOUT, INVARIANT_FAILED, ERROR = "ok", "timeout", "invariant-failed", "error"
+
+
+class ResultsError(Exception):
+    pass
+
+
+def sample_record(
+    *,
+    benchmark: str,
+    status: str,
+    message: Optional[str] = None,
+    timers: Sequence[Dict[str, float]] = (),
+    hashes: Sequence[str] = (),
+) -> Dict[str, Any]:
+    """A sample record. ``timers`` has the phase durations of each driver call, ``hashes`` the
+    DAG hashes of the concrete roots.
+    """
+    return {
+        "kind": "sample",
+        "benchmark": benchmark,
+        "status": status,
+        "message": message,
+        "timers": list(timers),
+        "hashes": list(hashes),
+    }
+
+
+class ResultWriter:
+    """Writes the metadata record on construction, and appends samples one line at a time."""
+
+    def __init__(self, path: str, metadata: Dict[str, Any]) -> None:
+        self.file = open(path, "w", encoding="utf-8")
+        self.append({"kind": "metadata", "format": FORMAT, **metadata})
+
+    def append(self, record: Dict[str, Any]) -> None:
+        self.file.write(json.dumps(record, sort_keys=True) + "\n")
+        self.file.flush()
+
+    def __enter__(self) -> "ResultWriter":
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.file.close()
+
+
+def read(path: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Return the metadata and the samples of a result file."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = [line for line in f if line.strip()]
+    except OSError as e:
+        raise ResultsError(f"cannot read {path}: {e}") from e
+
+    try:
+        records = [json.loads(line) for line in lines]
+    except ValueError:
+        records = []
+    if not records or not isinstance(records[0], dict) or records[0].get("kind") != "metadata":
+        raise ResultsError(f"{path} is not a result file of 'spack solve-benchmark run'")
+    metadata, samples = records[0], records[1:]
+    if metadata.get("format") != FORMAT:
+        raise ResultsError(f"{path} has format {metadata.get('format')}, expected {FORMAT}")
+    return metadata, samples
