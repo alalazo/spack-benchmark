@@ -13,6 +13,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import spack.cmd
+import spack.context
 import spack.solver.asp as asp
 import spack.util.parallel
 from scipy.stats import wilcoxon
@@ -97,8 +98,13 @@ def setup_parser(subparser: argparse.ArgumentParser):
 
 def _warmup():
     specs = spack.cmd.parse_specs("hdf5")
-    solver = asp.Solver()
-    solver.driver.solve(asp.SpackSolverSetup(), specs, reuse=solver.selector.reusable_specs(specs))
+    context = spack.context.default()
+    solver = asp.Solver(context=context)
+    solver.driver.solve(
+        asp.SpackSolverSetup(context=context),
+        specs,
+        reuse=solver.selector.reusable_specs(specs),
+    )
 
 
 def _validate_and_load_csv_files(

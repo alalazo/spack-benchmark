@@ -14,6 +14,7 @@ cannot live there.
 import sys
 from typing import List, Tuple
 
+import spack.context
 import spack.solver.asp as asp
 import spack.spec
 import spack.util.timer
@@ -33,9 +34,10 @@ def run_single_solve(inputs: Tuple[List[spack.spec.Spec], int, bool]) -> Record:
     specs, i, clear_repo_modules = inputs
     if clear_repo_modules:
         _clear_repo_modules()
-    solver = asp.Solver()
+    context = spack.context.default()
+    solver = asp.Solver(context=context)
     result, timer, _ = solver.driver.solve(
-        asp.SpackSolverSetup(),
+        asp.SpackSolverSetup(context=context),
         specs,
         reuse=solver.selector.reusable_specs(specs),
     )
