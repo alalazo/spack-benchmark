@@ -23,6 +23,12 @@ SUITE.add(name="ok", spec="libpng", invariants=[satisfies("libpng %c=gcc@14.4.0"
 SUITE.add(name="timeout", spec="zlib-ng", timeout=0.1)
 SUITE.add(name="wrong", spec="zlib-ng", invariants=[satisfies("zlib-ng@:0.1")])
 SUITE.add(name="unsat", spec="zlib-ng@99999")
+SUITE.add(
+    name="first",
+    spec="libpng",
+    params={"compilers": 1},
+    invariants=[satisfies("libpng %c=gcc@13.5.0")],
+)
 """
 
 solve_benchmark = spack.main.SpackCommand("solve-benchmark")
@@ -60,6 +66,7 @@ def test_run_records_each_status(statuses_suite, tmp_path):
     git = spack.util.git.git(required=True)
     assert metadata["builtin_repo"] == builtin_repo
     assert metadata["builtin"] == git("-C", builtin_repo, "rev-parse", "HEAD", output=str).strip()
+    assert [c.split("/")[0] for c in metadata["compilers"]] == ["gcc@13.5.0", "gcc@14.4.0"]
 
     by_name = {s["benchmark"]: s for s in samples}
     assert {name: s["status"] for name, s in by_name.items()} == {
@@ -67,8 +74,11 @@ def test_run_records_each_status(statuses_suite, tmp_path):
         "timeout": "timeout",
         "wrong": "invariant-failed",
         "unsat": "error",
+        "first [compilers=1]": "ok",
     }
     assert by_name["wrong"]["message"] == "zlib-ng does not satisfy 'zlib-ng@:0.1'"
+    assert by_name["first [compilers=1]"]["series"] == "first"
+    assert by_name["first [compilers=1]"]["params"] == {"compilers": 1}
     assert len(by_name["ok"]["hashes"]) == 1
     assert by_name["ok"]["timers"][0]["total"] > 0
 
@@ -95,4 +105,16 @@ def test_run_refuses_builtin_that_is_not_a_checkout(statuses_suite, tmp_path):
         "run", statuses_suite, "--builtin", str(tmp_path), "-o", str(output), fail_on_error=False
     )
     assert f"{tmp_path} is not a git checkout of spack-packages" in str(solve_benchmark.error)
+    assert not output.exists()
+
+
+def test_run_refuses_more_compilers_than_the_lockfile_has(statuses_suite, tmp_path):
+    suite_py = tmp_path / "suites" / statuses_suite / "suite.py"
+    suite_py.write_text(
+        SUITE_PY + 'SUITE.add(name="many", spec="zlib-ng", params={"compilers": 3})\n'
+    )
+    output = tmp_path / "a.json"
+    solve_benchmark("run", statuses_suite, "-o", str(output), fail_on_error=False)
+    message = "benchmark 'many [compilers=3]' takes 3 compilers, the lockfile of statuses has 2"
+    assert message in str(solve_benchmark.error)
     assert not output.exists()

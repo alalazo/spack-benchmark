@@ -5,7 +5,7 @@ import argparse
 import os
 import random
 import tempfile
-from typing import Any, Dict
+from typing import Any, Dict, Tuple
 
 import spack
 import spack.config
@@ -27,7 +27,7 @@ from spack_solver_benchmark.results import (
     ResultWriter,
     sample_record,
 )
-from spack_solver_benchmark.suite import SuiteError, find_suite, suite_names
+from spack_solver_benchmark.suite import Benchmark, SuiteError, find_suite, suite_names
 
 level = "long"
 section = "developer"
@@ -101,24 +101,29 @@ def list_suites(args):
         print(f"{name:<14}{find_suite(name).description}")
 
 
-def _record(outcome: runner.Outcome) -> Dict[str, Any]:
-    if outcome.status == "done":
-        failures = outcome.value["failures"]
-        return sample_record(
-            benchmark=outcome.key,
-            status=INVARIANT_FAILED if failures else OK,
-            message="; ".join(failures) or None,
-            timers=outcome.value["timers"],
-            hashes=outcome.value["hashes"],
-        )
+def _failure(outcome: runner.Outcome) -> Tuple[str, str]:
+    """Status and message of an outcome that is not done."""
     if outcome.status == "timeout":
-        message = f"no result after {outcome.elapsed:.1f}s"
-        return sample_record(benchmark=outcome.key, status=TIMEOUT, message=message)
+        return TIMEOUT, f"no result after {outcome.elapsed:.1f}s"
     if outcome.status == "crashed":
-        message = f"worker exited with code {outcome.value}"
-    else:
-        message = outcome.value
-    return sample_record(benchmark=outcome.key, status=ERROR, message=message)
+        return ERROR, f"worker exited with code {outcome.value}"
+    return ERROR, outcome.value
+
+
+def _record(outcome: runner.Outcome) -> Dict[str, Any]:
+    benchmark: Benchmark = outcome.key
+    labels = {"benchmark": benchmark.name, "series": benchmark.series, "params": benchmark.params}
+    if outcome.status != "done":
+        status, message = _failure(outcome)
+        return sample_record(**labels, status=status, message=message)
+    failures = outcome.value["failures"]
+    return sample_record(
+        **labels,
+        status=INVARIANT_FAILED if failures else OK,
+        message="; ".join(failures) or None,
+        timers=outcome.value["timers"],
+        hashes=outcome.value["hashes"],
+    )
 
 
 def run(args):
@@ -148,17 +153,24 @@ def run(args):
         )
         (outcome,) = runner.run([warmup], nprocess=1, preload=PRELOAD)
         if outcome.status != "done":
-            raise SuiteError(f"warmup of suite {suite.name} failed: {_record(outcome)['message']}")
+            raise SuiteError(f"warmup of suite {suite.name} failed: {_failure(outcome)[1]}")
         inputs = outcome.value
+        compilers = len(inputs["compilers"])
+        for b in benchmarks:
+            if b.compilers is not None and b.compilers > compilers:
+                raise SuiteError(
+                    f"benchmark '{b.name}' takes {b.compilers} compilers, the lockfile of "
+                    f"{suite.name} has {compilers}"
+                )
         dirty = " with uncommitted changes" if inputs["builtin_dirty"] else ""
         tty.msg(
             f"suite {suite.name}: builtin@{inputs['builtin']}{dirty}, {inputs['arch']}, "
-            "compilers from lockfile"
+            f"{compilers} compilers from lockfile"
         )
 
         tasks = [
             runner.Task(
-                b.name,
+                b,
                 worker.solve,
                 worker.SampleRequest(suite.path, run_dir, builtin, b.name),
                 b.timeout,
@@ -186,7 +198,8 @@ def run(args):
                 message = record["message"].splitlines()[0] if record["message"] else ""
                 print(
                     f"{seconds:7.1f}s  [{100 * done / len(tasks):3.0f}%]  "
-                    f"{record['status']:<16}  {outcome.key}" + (f": {message}" if message else ""),
+                    f"{record['status']:<16}  {record['benchmark']}"
+                    + (f": {message}" if message else ""),
                     flush=True,
                 )
                 not_ok += record["status"] != OK

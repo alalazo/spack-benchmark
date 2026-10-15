@@ -11,17 +11,22 @@ repository, whose commit is recorded in the results.
 
 import os
 import shutil
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Tuple
 
 import spack.binary_distribution
 import spack.caches
 import spack.config
 import spack.context
+import spack.environment
 import spack.platforms
 import spack.repo
+import spack.spec
 import spack.store
+import spack.traverse
 import spack.util.git
 from spack.config import ConfigScopePriority, DirectoryConfigScope, InternalConfigScope
+from spack.solver.reuse import SpecFiltersFactory
+from spack.spec_filter import SpecFilter
 
 from .suite import Suite, SuiteError
 
@@ -68,6 +73,22 @@ def _compilers_env(run_dir: str) -> str:
     return os.path.join(run_dir, "compilers")
 
 
+def lockfile_compilers(run_dir: str) -> List[spack.spec.Spec]:
+    """Concrete compilers in the lockfile copied to the run directory, in the order of the roots
+    of the environment.
+    """
+    return spack.environment.Environment(_compilers_env(run_dir)).concrete_roots()
+
+
+def compilers_factory(compilers: List[spack.spec.Spec]) -> SpecFiltersFactory:
+    """Reuse source offering the compilers passed as argument, and their dependencies."""
+
+    def factory(is_reusable, configuration) -> List[SpecFilter]:
+        return [SpecFilter(lambda: list(spack.traverse.traverse_nodes(compilers)), is_reusable)]
+
+    return factory
+
+
 def _configuration(suite: Suite, run_dir: str, builtin: str) -> spack.config.Configuration:
     config = spack.config.create_from(
         (
@@ -87,7 +108,8 @@ def _configuration(suite: Suite, run_dir: str, builtin: str) -> spack.config.Con
         },
         "repos": {"builtin": {"destination": builtin}},
         "concretizer": {
-            "reuse": {"from": [{"type": "environment", "path": _compilers_env(run_dir)}]},
+            # Only the compilers passed to the solver by the worker, and externals, are reused
+            "reuse": {"from": []},
             "concretization_cache": {"enable": False},
             "timeout": 0,
         },
@@ -121,10 +143,16 @@ def warm_misc_cache(context: spack.context.SpackContext) -> None:
     context.repo.get_patch_index()
 
 
-def describe(context: spack.context.SpackContext) -> Dict[str, Any]:
-    """Inputs of the problem that come from the host or from the checkout of the builtin repo."""
+def describe(context: spack.context.SpackContext, run_dir: str) -> Dict[str, Any]:
+    """Inputs of the problem that come from the host, the checkout of the builtin repo and the
+    compiler lockfile.
+    """
     builtin_repo = context.repo.get_repo("builtin").root
     commit, dirty = checkout_state(builtin_repo)
+    compilers = lockfile_compilers(run_dir)
+    for compiler in compilers:
+        if compiler.external:
+            raise SuiteError(f"the compiler lockfile has an external root, {compiler}")
 
     # The host microarchitecture is in the problem even with generic target granularity
     platform = spack.platforms.host()
@@ -134,4 +162,5 @@ def describe(context: spack.context.SpackContext) -> Dict[str, Any]:
         "builtin_repo": builtin_repo,
         "arch": f"{platform.name}-{platform.default_os}-{platform.default}",
         "scopes": [scope.name for scope in context.config.scopes.values()],
+        "compilers": [c.format("{name}{@version}{/hash:7}") for c in compilers],
     }

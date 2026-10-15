@@ -1,0 +1,27 @@
+# Compilers offered for reuse in the suite, in the order benchmarks take them. The host compiler
+# below is only used to concretize them, and is not reusable in the suite since the suite scope
+# does not declare it.
+spack:
+  specs:
+  - gcc@15
+  - llvm@22
+  - gcc@14
+  - llvm@21
+  - gcc@13.5
+  - llvm@20
+  - gcc@12
+  - llvm@19
+  view: false
+  concretizer:
+    unify: false
+    reuse: false
+  packages:
+    gcc:
+      externals:
+      - spec: gcc@13.3.0 languages:='c,c++,fortran'
+        prefix: /usr
+        extra_attributes:
+          compilers:
+            c: /usr/bin/gcc
+            cxx: /usr/bin/g++
+            fortran: /usr/bin/gfortran

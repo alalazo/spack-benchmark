@@ -38,6 +38,22 @@ def timings(samples: Samples) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["benchmark", *TIMING_COLS])
 
 
+def series(samples: Samples) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """Series whose benchmarks differ in exactly one parameter, keyed by series and parameter
+    name, with the parameter value of each benchmark.
+    """
+    members: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for s in samples:
+        members.setdefault(s["series"], {})[s["benchmark"]] = s["params"]
+    result: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for name, params in members.items():
+        keys = set().union(*params.values())
+        varying = [k for k in keys if len({repr(p.get(k)) for p in params.values()}) > 1]
+        if len(varying) == 1 and all(varying[0] in p for p in params.values()):
+            result[(name, varying[0])] = {b: p[varying[0]] for b, p in params.items()}
+    return result
+
+
 def _statuses(samples: Samples) -> Dict[str, Set[str]]:
     result: Dict[str, Set[str]] = {}
     for s in samples:
@@ -114,9 +130,18 @@ def compare(before_path: str, after_path: str, *, plot: str, share_y: bool = Tru
     if common:
         before_df = before_df[before_df["benchmark"].isin(common)]
         after_df = after_df[after_df["benchmark"].isin(common)]
-        significant = _performance(before_df, after_df)
+        medians = (_medians(before_df), _medians(after_df))
+        significant = _performance(*medians)
         print(f"\n<!-- generating plot: {plot} -->")
-        _plot(before_df, after_df, significant, plot=plot, share_y=share_y)
+        _plot(
+            before_df,
+            after_df,
+            medians,
+            significant,
+            series(before_samples + after_samples),
+            plot=plot,
+            share_y=share_y,
+        )
     else:
         print("No benchmark has ok samples in both files.")
     return 1 if changed else 0
@@ -130,10 +155,15 @@ def _print_items(items: List[str]) -> None:
     print()
 
 
-def _performance(before_df: pd.DataFrame, after_df: pd.DataFrame) -> Dict[str, Tuple[str, float]]:
+def _medians(df: pd.DataFrame) -> pd.DataFrame:
+    return df.groupby("benchmark")[TIMING_COLS].median()
+
+
+def _performance(before: pd.DataFrame, after: pd.DataFrame) -> Dict[str, Tuple[str, float]]:
+    """Print a statistical test on the median timings of each benchmark, and return the
+    significant changes.
+    """
     significant: Dict[str, Tuple[str, float]] = {}
-    before = before_df.groupby("benchmark")[TIMING_COLS].median()
-    after = after_df.groupby("benchmark")[TIMING_COLS].median()
 
     for field in TIMING_COLS:
         comparison = pd.DataFrame({"median_before": before[field], "median_after": after[field]})
@@ -170,23 +200,43 @@ def _performance(before_df: pd.DataFrame, after_df: pd.DataFrame) -> Dict[str, T
 def _plot(
     before_df: pd.DataFrame,
     after_df: pd.DataFrame,
+    medians: Tuple[pd.DataFrame, pd.DataFrame],
     significant: Dict[str, Tuple[str, float]],
+    all_series: Dict[Tuple[str, str], Dict[str, Any]],
     *,
     plot: str,
+    share_y: bool,
+) -> None:
+    fig = plt.figure(figsize=(20, 15 if all_series else 10), layout="constrained")
+    if all_series:
+        bars_fig, series_fig = fig.subfigures(2, 1, height_ratios=[2, 1])
+        _plot_series(medians, all_series, series_fig)
+    else:
+        bars_fig = fig
+    _plot_bars(before_df, after_df, significant, bars_fig, share_y=share_y)
+    fig.savefig(plot)
+
+
+def _plot_bars(
+    before_df: pd.DataFrame,
+    after_df: pd.DataFrame,
+    significant: Dict[str, Tuple[str, float]],
+    fig,
+    *,
     share_y: bool,
 ) -> None:
     combined = pd.concat([before_df.assign(source=0), after_df.assign(source=1)])
     df = combined.groupby(["benchmark", "source"])[TIMING_COLS].describe()
 
-    fig = plt.figure(figsize=(20, 10), layout="constrained")
-    setup_ax = plt.subplot2grid((2, 3), (1, 0), fig=fig)
+    grid = fig.add_gridspec(2, 3)
+    setup_ax = fig.add_subplot(grid[1, 0])
     sharey = setup_ax if share_y else None
 
     axes = {
-        "total": plt.subplot2grid((2, 3), (0, 0), colspan=3, fig=fig),
+        "total": fig.add_subplot(grid[0, :]),
         "setup": setup_ax,
-        "ground": plt.subplot2grid((2, 3), (1, 1), fig=fig, sharey=sharey),
-        "solve": plt.subplot2grid((2, 3), (1, 2), fig=fig, sharey=sharey),
+        "ground": fig.add_subplot(grid[1, 1], sharey=sharey),
+        "solve": fig.add_subplot(grid[1, 2], sharey=sharey),
     }
 
     for col, ax in axes.items():
@@ -217,4 +267,22 @@ def _plot(
         ax.grid(True, axis="y")
         plt.setp(ax.get_xticklabels(), rotation=90)
 
-    plt.savefig(plot)
+
+def _plot_series(
+    medians: Tuple[pd.DataFrame, pd.DataFrame],
+    all_series: Dict[Tuple[str, str], Dict[str, Any]],
+    fig,
+) -> None:
+    """One panel per series, with the median time of each phase against the parameter."""
+    axes = fig.subplots(1, len(all_series), squeeze=False)[0]
+    for ax, ((name, param), values) in zip(axes, sorted(all_series.items())):
+        for median, style, legend in zip(medians, ("-", "--"), (True, False)):
+            points = sorted((values[b], b) for b in median.index if b in values)
+            x = [value for value, _ in points]
+            for i, col in enumerate(TIMING_COLS):
+                y = [median.loc[b, col] for _, b in points]
+                label = col if legend else None
+                ax.plot(x, y, style, color=f"C{i}", marker="o", label=label)
+        ax.set(title=f"{name} (solid: before, dashed: after)", xlabel=param, ylabel="Time [s]")
+        ax.grid(True)
+        ax.legend(fontsize="small")

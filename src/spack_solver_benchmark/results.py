@@ -27,6 +27,8 @@ class ResultsError(Exception):
 def sample_record(
     *,
     benchmark: str,
+    series: str,
+    params: Dict[str, Any],
     status: str,
     message: Optional[str] = None,
     timers: Sequence[Dict[str, float]] = (),
@@ -38,6 +40,8 @@ def sample_record(
     return {
         "kind": "sample",
         "benchmark": benchmark,
+        "series": series,
+        "params": params,
         "status": status,
         "message": message,
         "timers": list(timers),

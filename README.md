@@ -13,6 +13,8 @@ Benchmarks are grouped in suites. To list the available suites:
 
 ```console
 $ spack solve-benchmark list
+compilers     solves with 1 to 8 compilers offered for reuse
+propagation   variant propagation
 radiuss       RADIUSS packages, one solve each
 ```
 
@@ -21,14 +23,15 @@ To run a suite, and record its samples in a result file:
 ```console
 $ spack solve-benchmark run radiuss --repetitions 3 --nprocess 4 -o radiuss.json
 ==> Warming up suite radiuss...
-==> suite radiuss: builtin@14d4cfe7a8195d714b09d67dd2a104c4cd2ea867, linux-ubuntu24.04-alderlake, compilers from lockfile
+==> suite radiuss: builtin@14d4cfe7a8195d714b09d67dd2a104c4cd2ea867, linux-ubuntu24.04-alderlake, 2 compilers from lockfile
    15.7s  [  1%]  ok                ascent
    14.2s  [  2%]  ok                mfem
    ...
 ```
 
 `--filter PATTERN` runs only the benchmarks whose name matches a regular expression, e.g.
-`--filter mfem`.
+`--filter mfem`. The name of a benchmark includes its parameters, e.g. `mfem [compilers=4]` in
+the `compilers` suite, so `--filter 'compilers=(1|8)'` selects by parameter.
 
 Recipes are read from the checkout of `spack-packages` that Spack uses for its builtin repository
 (see `spack repo list`). `--builtin PATH` reads them from another git checkout of
@@ -60,9 +63,9 @@ checkout gets uncommitted changes.
 
 A result file has one JSON record per line. The first record holds the metadata of the run: the
 suite, the builtin commit and whether the checkout had uncommitted changes, the host arch, the
-configuration scopes and the Spack commit. Each following record is a sample, appended as soon as
-it completes, with its status, the time spent in each phase of the solve, and the hashes of the
-concrete roots.
+configuration scopes, the compilers in the lockfile and the Spack commit. Each following record is
+a sample, appended as soon as it completes, with its benchmark, series and parameters, its status,
+the time spent in each phase of the solve, and the hashes of the concrete roots.
 
 ## Comparing two runs
 
@@ -73,7 +76,8 @@ $ spack solve-benchmark compare before.json after.json -o plot.png
 `compare` refuses two files whose suite, builtin commit or arch differ, and files run on a builtin
 checkout with uncommitted changes. It lists the benchmarks whose statuses changed and those whose
 solution changed, then runs a statistical test on the timings of the `ok` samples and generates a
-plot. It exits with status 1 if any solution changed.
+plot. Series whose benchmarks differ in exactly one parameter get a panel each in the plot, with
+the median time of each phase against that parameter. It exits with status 1 if any solution changed.
 
 ## Writing a suite
 
@@ -89,15 +93,32 @@ suites/radiuss/
 `suite.py` creates the suite and adds benchmarks to it:
 
 ```python
-from spack_solver_benchmark.suite import Suite, satisfies
+from spack_solver_benchmark.suite import Suite, no_duplicates, satisfies
 
 SUITE = Suite(description="RADIUSS packages, one solve each", platforms=["linux"])
 SUITE.add(name="mfem", spec="mfem", timeout=120, invariants=[satisfies("mfem ^hypre")])
 ```
 
+A series is a loop adding benchmarks with the same name and different parameters. `params` are
+recorded in each sample and appended to the name of the benchmark. The `compilers` parameter
+offers only the first k compilers of the lockfile:
+
+```python
+for k in (1, 2, 4, 8):
+    SUITE.add(name="mfem", spec="mfem", params={"compilers": k}, invariants=[no_duplicates()])
+```
+
+`satisfies(constraint)` requires every concrete root to satisfy a constraint, and
+`no_duplicates(allow=[...])` requires each package to appear at most once among the link and run
+dependencies of a root.
+
+`config/` and `compilers/` can be symlinks to those of another suite, as in `propagation`, which
+shares both with `radiuss`.
+
 The compiler lockfile is concretized from `compilers/spack.yaml` with the configuration scope of
-the suite. The specs in it remain reusable when the builtin checkout moves, so it only needs
-regenerating to change the compilers. Regenerate it from the suite directory, replacing
+the suite. Its roots must not be externals, since the suite scope does not declare them. The specs
+in it remain reusable when the builtin checkout moves, so it only needs regenerating to change the
+compilers. Regenerate it from the suite directory, replacing
 `<checkout>` with a git checkout of `spack-packages`:
 
 ```console

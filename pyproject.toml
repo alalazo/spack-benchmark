@@ -19,7 +19,6 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 spack_solver_benchmark = [
-    "spack-solver-benchmark/solver_benchmark/cmd/data/*.txt",
     "spack-solver-benchmark/solver_benchmark/benchmarks/*.py",
     "suites/*/suite.py",
     "suites/*/config/*.yaml",

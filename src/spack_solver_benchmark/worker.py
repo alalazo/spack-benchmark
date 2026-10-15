@@ -30,8 +30,10 @@ def warmup(payload: Tuple[str, str, str]) -> Dict[str, Any]:
     suite = load_suite(suite_path)
     isolation.copy_compilers(suite, run_dir)
     context = isolation.bind(suite, run_dir, builtin)
+    # describe checks the lockfile, so a bad one fails before the indexes are built
+    inputs = isolation.describe(context, run_dir)
     isolation.warm_misc_cache(context)
-    return isolation.describe(context)
+    return inputs
 
 
 class SampleRequest(NamedTuple):
@@ -50,7 +52,8 @@ def solve(request: SampleRequest) -> Dict[str, Any]:
     suite = load_suite(request.suite)
     benchmark = suite.benchmarks[request.benchmark]
     context = isolation.bind(suite, request.run_dir, request.builtin)
-    solver = asp.Solver(context=context)
+    compilers = isolation.lockfile_compilers(request.run_dir)[: benchmark.compilers]
+    solver = asp.Solver(context=context, specs_factory=isolation.compilers_factory(compilers))
     result, timer, _ = solver.solve_with_stats([spack.spec.Spec(benchmark.spec)])
     roots = result.specs
     timers = {phase: timer.duration(phase) for phase in PHASES}

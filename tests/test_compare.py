@@ -3,16 +3,21 @@
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 import pytest
 
-from spack_solver_benchmark.compare import compare
+from spack_solver_benchmark.compare import compare, series
 from spack_solver_benchmark.results import OK, TIMEOUT, ResultsError, ResultWriter, sample_record
 
 METADATA = {"suite": "radiuss", "builtin": "aaaa", "arch": "linux-ubuntu24.04-alderlake"}
 
 
-def ok(benchmark, total, hashes):
+def ok(benchmark, total, hashes, *, series=None, params=None):
     timers = {"setup": total / 4, "load": total / 4, "ground": total / 4, "solve": total / 4}
     return sample_record(
-        benchmark=benchmark, status=OK, timers=[{**timers, "total": total}], hashes=hashes
+        benchmark=benchmark,
+        series=series or benchmark,
+        params=params or {},
+        status=OK,
+        timers=[{**timers, "total": total}],
+        hashes=hashes,
     )
 
 
@@ -59,7 +64,7 @@ def test_hash_change_fails(tmp_path, capsys):
 def test_unchanged_hashes_pass_and_report_status_changes(tmp_path, capsys):
     before = [ok(name, 1.0, [name]) for name in ("mfem", "hypre", "raja")]
     after = [ok("mfem", 0.5, ["mfem"]), ok("hypre", 0.5, ["hypre"])]
-    after.append(sample_record(benchmark="raja", status=TIMEOUT))
+    after.append(sample_record(benchmark="raja", series="raja", params={}, status=TIMEOUT))
     a, b = write(tmp_path / "a.json", before), write(tmp_path / "b.json", after)
     assert compare(a, b, plot=str(tmp_path / "plot.png")) == 0
     out = capsys.readouterr().out
@@ -74,3 +79,27 @@ def test_refuses_files_run_on_a_dirty_checkout(tmp_path):
         ResultsError, match="b.json was run on a builtin checkout with uncommitted"
     ):
         compare(a, b, plot=str(tmp_path / "plot.png"))
+
+
+def compilers(k, total):
+    return ok(f"mfem [compilers={k}]", total, ["x"], series="mfem", params={"compilers": k})
+
+
+def test_series(tmp_path):
+    samples = [compilers(k, float(k)) for k in (1, 2, 4)] + [ok("hypre", 1.0, ["y"])]
+    for name, a, b in (("raja", 1, 2), ("raja", 1, 3), ("zfp", 1, 2), ("zfp", 2, 3)):
+        params = {"a": a, "b": b}
+        samples.append(ok(f"{name} [a={a}, b={b}]", 1.0, ["z"], series=name, params=params))
+    assert series(samples) == {
+        ("mfem", "compilers"): {
+            "mfem [compilers=1]": 1,
+            "mfem [compilers=2]": 2,
+            "mfem [compilers=4]": 4,
+        },
+        ("raja", "b"): {"raja [a=1, b=2]": 2, "raja [a=1, b=3]": 3},
+    }
+
+    a = write(tmp_path / "a.json", samples)
+    b = write(tmp_path / "b.json", [compilers(k, 2.0 * k) for k in (1, 2, 4)])
+    assert compare(a, b, plot=str(tmp_path / "plot.png")) == 0
+    assert (tmp_path / "plot.png").exists()

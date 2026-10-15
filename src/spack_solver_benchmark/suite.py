@@ -8,7 +8,7 @@ object, and the data files the suite needs:
 
 - ``config/``: a Spack configuration scope, setting e.g. the target granularity;
 - ``compilers/``: an environment whose ``spack.lock`` holds the concrete compilers offered for
-  reuse during every solve.
+  reuse during every solve, in the order benchmarks take them.
 
 Suite modules are loaded by path with :func:`load_suite`, both in the command and in every worker
 process, so they do not need to be importable or picklable.
@@ -18,7 +18,7 @@ import importlib.machinery
 import os
 import re
 import types
-from typing import Callable, Dict, List, NamedTuple, Optional, Sequence
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
 
 import spack.spec
 
@@ -44,15 +44,46 @@ def satisfies(constraint: str) -> Invariant:
     return check
 
 
+def no_duplicates(*, allow: Sequence[str] = ()) -> Invariant:
+    """Invariant requiring each package to appear at most once among the link and run
+    dependencies of every concrete root, except for the packages in ``allow``.
+    """
+
+    def check(roots: List[spack.spec.Spec]) -> Optional[str]:
+        for root in roots:
+            seen = set()
+            for node in root.traverse(deptype=("link", "run")):
+                if node.name in seen and node.name not in allow:
+                    return f"{root.name} has more than one link or run dependency on {node.name}"
+                seen.add(node.name)
+        return None
+
+    return check
+
+
 class Benchmark(NamedTuple):
-    #: Unique name of the benchmark within its suite
-    name: str
+    #: Name shared by the benchmarks that differ only in their parameters
+    series: str
+    #: Values that distinguish the benchmarks of a series, recorded in every sample
+    params: Dict[str, Any]
     #: Spec solved by the benchmark
     spec: str
     #: Maximum wall time of a sample, in seconds
     timeout: float
     #: Invariants checked on the concrete roots of every sample
     invariants: Sequence[Invariant]
+
+    @property
+    def name(self) -> str:
+        """Unique name of the benchmark within its suite, made of its series and parameters."""
+        if not self.params:
+            return self.series
+        return f"{self.series} [{', '.join(f'{k}={v}' for k, v in self.params.items())}]"
+
+    @property
+    def compilers(self) -> Optional[int]:
+        """Number of compilers from the suite lockfile offered for reuse, None for all."""
+        return self.params.get("compilers")
 
 
 class Suite:
@@ -71,17 +102,29 @@ class Suite:
         *,
         name: str,
         spec: str,
+        params: Optional[Dict[str, Any]] = None,
         timeout: float = DEFAULT_TIMEOUT,
         invariants: Sequence[Invariant] = (),
     ) -> None:
-        if name in self.benchmarks:
-            raise ValueError(f"benchmark '{name}' is defined twice")
-        self.benchmarks[name] = Benchmark(
-            name=name, spec=spec, timeout=timeout, invariants=list(invariants)
+        """Add a benchmark to the suite. ``name`` is the name of its series, ``params`` tell
+        apart the benchmarks of a series. The ``compilers`` parameter, if present, is the number
+        of compilers from the lockfile offered for reuse.
+        """
+        benchmark = Benchmark(
+            series=name,
+            params=dict(params or {}),
+            spec=spec,
+            timeout=timeout,
+            invariants=list(invariants),
         )
+        if benchmark.name in self.benchmarks:
+            raise ValueError(f"benchmark '{benchmark.name}' is defined twice")
+        self.benchmarks[benchmark.name] = benchmark
 
     def select(self, pattern: Optional[str] = None) -> List[Benchmark]:
-        """Benchmarks whose name matches the regular expression passed as argument."""
+        """Benchmarks whose name, which includes their parameters, matches the regular expression
+        passed as argument.
+        """
         if pattern is None:
             return list(self.benchmarks.values())
         regex = re.compile(pattern)
