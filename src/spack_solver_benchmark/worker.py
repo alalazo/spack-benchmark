@@ -11,8 +11,10 @@ The command module is loaded by Spack under a synthetic ``spack.extensions.*`` n
 that no fresh interpreter can import, so the target cannot live there.
 """
 
+import functools
 import importlib
 import multiprocessing
+import operator
 from typing import Any, Dict, List, NamedTuple, Tuple
 
 import spack.solver.asp as asp
@@ -22,10 +24,21 @@ import spack.util.timer
 from spack.concretize_ui import SolveKind
 
 from . import isolation
-from .results import PHASES
 from .suite import Solved, load_suite
 
 NO_COMPILER_DETECTION = "spack_solver_benchmark.no_compiler_detection"
+
+#: Clingo statistics recorded for each driver call, with their path in the statistics of clingo
+STATISTICS = {
+    "atoms": ("problem", "lp", "atoms"),
+    "rules": ("problem", "lp", "rules"),
+    "bodies": ("problem", "lp", "bodies"),
+    "vars": ("problem", "generator", "vars"),
+    "constraints": ("problem", "generator", "constraints"),
+    "choices": ("solving", "solvers", "choices"),
+    "conflicts": ("solving", "solvers", "conflicts"),
+    "restarts": ("solving", "solvers", "restarts"),
+}
 
 
 def warmup(payload: Tuple[str, str, str]) -> Dict[str, Any]:
@@ -54,16 +67,31 @@ class SampleRequest(NamedTuple):
     benchmark: str
 
 
+def _timings(timer: spack.util.timer.Timer) -> Dict[str, float]:
+    return {**{phase: timer.duration(phase) for phase in timer.phases}, "total": timer.duration()}
+
+
+def _statistics(stats: Dict[str, Any]) -> Dict[str, int]:
+    return {
+        name: int(functools.reduce(operator.getitem, path, stats))
+        for name, path in STATISTICS.items()
+    }
+
+
 class _TimedDriver:
-    """Stands in for the driver of a ``Solver``, and stores the timer of each of its solves."""
+    """Stands in for the driver of a ``Solver``, and stores the timings and clingo statistics of
+    each of its solves.
+    """
 
     def __init__(self, driver: asp.PyclingoDriver) -> None:
         self.driver = driver
-        self.timers: List[spack.util.timer.Timer] = []
+        self.timers: List[Dict[str, float]] = []
+        self.statistics: List[Dict[str, int]] = []
 
     def solve(self, *args, **kwargs):
         result, timer, stats = self.driver.solve(*args, **kwargs)
-        self.timers.append(timer)
+        self.timers.append(_timings(timer))
+        self.statistics.append(_statistics(stats))
         return result, timer, stats
 
     def __getattr__(self, name: str) -> Any:
@@ -98,10 +126,8 @@ def solve(request: SampleRequest) -> Dict[str, Any]:
     roots = _concretize(solver, benchmark.kind, [spack.spec.Spec(s) for s in benchmark.specs])
     solved = Solved(roots=roots, reuse_set=reuse_set)
     return {
-        "timers": [
-            {**{phase: t.duration(phase) for phase in PHASES}, "total": t.duration()}
-            for t in driver.timers
-        ],
+        "timers": driver.timers,
+        "statistics": driver.statistics,
         "hashes": [root.dag_hash() for root in roots],
         "failures": [msg for check in benchmark.invariants if (msg := check(solved))],
     }

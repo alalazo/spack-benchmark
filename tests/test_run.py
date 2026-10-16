@@ -15,7 +15,9 @@ import spack.repo
 import spack.util.git
 
 import spack_solver_benchmark.suite
+from spack_solver_benchmark.compare import PHASES
 from spack_solver_benchmark.results import read
+from spack_solver_benchmark.worker import STATISTICS
 
 SUITE_PY = """
 from spack_solver_benchmark.suite import Suite, satisfies
@@ -101,6 +103,14 @@ def test_run_filter(statuses_suite, tmp_path):
     _, samples = read(output)
     assert [s["benchmark"] for s in samples] == ["ok [kind=together, roots=1]"] * 2
     assert len({tuple(s["hashes"]) for s in samples}) == 1
+    for s in samples:
+        (timer,) = s["timers"]
+        assert set(PHASES) < set(timer) - {"total"}
+        (stats,) = s["statistics"]
+        assert set(stats) == set(STATISTICS) and stats["atoms"] > 0
+
+    out = solve_benchmark("report", output)
+    assert "| ok [kind=together, roots=1] |         2 |" in out
 
 
 def test_run_refuses_unsupported_platform(statuses_suite, tmp_path):

@@ -10,8 +10,10 @@ import numpy as np
 import pandas as pd
 from scipy.stats import wilcoxon
 
-from .results import OK, PHASES, ResultsError, format_name, read
+from .results import OK, ResultsError, format_name, read
 
+#: Phases timed by the solver driver that ``compare`` tests and plots
+PHASES = ("setup", "load", "ground", "solve")
 TIMING_COLS = [*PHASES, "total"]
 ALPHA = 0.05
 
@@ -28,14 +30,24 @@ def check_comparable(before: Dict[str, Any], after: Dict[str, Any]) -> None:
             raise ResultsError(f"{label} differs: {before.get(key)} vs {after.get(key)}")
 
 
-def timings(samples: Samples) -> pd.DataFrame:
-    """Phase durations of the ok samples, summed over the driver calls of each sample."""
+def sample_sums(samples: Samples, field: str, columns: List[str]) -> pd.DataFrame:
+    """One row per ok sample, with each column of ``field`` summed over the driver calls of the
+    sample. A column missing from a driver call counts as 0.
+    """
     rows = [
-        {"benchmark": s["benchmark"], **{c: sum(t[c] for t in s["timers"]) for c in TIMING_COLS}}
+        {
+            "benchmark": s["benchmark"],
+            **{c: sum(call.get(c, 0) for call in s[field]) for c in columns},
+        }
         for s in samples
         if s["status"] == OK
     ]
-    return pd.DataFrame(rows, columns=["benchmark", *TIMING_COLS])
+    return pd.DataFrame(rows, columns=["benchmark", *columns])
+
+
+def timings(samples: Samples) -> pd.DataFrame:
+    """Phase durations of the ok samples, summed over the driver calls of each sample."""
+    return sample_sums(samples, "timers", TIMING_COLS)
 
 
 def series(samples: Samples) -> Dict[Tuple[str, str], Dict[str, Any]]:
@@ -51,7 +63,7 @@ def series(samples: Samples) -> Dict[Tuple[str, str], Dict[str, Any]]:
         keys = set().union(*params.values())
         varying = sorted(k for k in keys if len({repr(p.get(k)) for p in params.values()}) > 1)
         for x in varying:
-            if not all(_is_number(p.get(x)) for p in params.values()):
+            if not all(is_number(p.get(x)) for p in params.values()):
                 continue
             others = [k for k in varying if k != x]
             lines: Dict[str, Dict[str, Any]] = {}
@@ -64,7 +76,7 @@ def series(samples: Samples) -> Dict[Tuple[str, str], Dict[str, Any]]:
     return result
 
 
-def _is_number(value: Any) -> bool:
+def is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
@@ -94,9 +106,13 @@ def status_changes(before: Samples, after: Samples) -> List[str]:
     ]
 
 
-def ties(samples: Samples) -> List[str]:
-    """Benchmarks with more than one solution among their ok samples."""
-    return [name for name, hashes in sorted(_solutions(samples).items()) if len(hashes) > 1]
+def ties(samples: Samples) -> Dict[str, int]:
+    """Benchmarks with more than one solution among their ok samples, and how many they have."""
+    return {
+        name: len(hashes)
+        for name, hashes in sorted(_solutions(samples).items())
+        if len(hashes) > 1
+    }
 
 
 def hash_changes(before: Samples, after: Samples) -> List[str]:

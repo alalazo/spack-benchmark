@@ -11,10 +11,7 @@ import json
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: Version of the result file format
-FORMAT = 1
-
-#: Phases timed by the solver driver
-PHASES = ("setup", "load", "ground", "solve")
+FORMAT = 2
 
 #: Statuses of a sample
 OK, TIMEOUT, INVARIANT_FAILED, ERROR = "ok", "timeout", "invariant-failed", "error"
@@ -29,6 +26,11 @@ def format_name(series: str, params: Dict[str, Any]) -> str:
     return f"{series} [{', '.join(f'{k}={v}' for k, v in params.items())}]" if params else series
 
 
+def builtin_ref(commit: str, dirty: bool) -> str:
+    """Label of a commit of the builtin repository."""
+    return f"builtin@{commit}" + (" with uncommitted changes" if dirty else "")
+
+
 def sample_record(
     *,
     benchmark: str,
@@ -37,10 +39,12 @@ def sample_record(
     status: str,
     message: Optional[str] = None,
     timers: Sequence[Dict[str, float]] = (),
+    statistics: Sequence[Dict[str, int]] = (),
     hashes: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    """A sample record. ``timers`` has the phase durations of each driver call, ``hashes`` the
-    DAG hashes of the concrete roots.
+    """A sample record. ``timers`` has the duration of each phase of each driver call, and its
+    whole duration under ``"total"``. ``statistics`` has the clingo statistics of each driver
+    call. ``hashes`` are the DAG hashes of the concrete roots.
     """
     return {
         "kind": "sample",
@@ -50,6 +54,7 @@ def sample_record(
         "status": status,
         "message": message,
         "timers": list(timers),
+        "statistics": list(statistics),
         "hashes": list(hashes),
     }
 
@@ -62,7 +67,8 @@ class ResultWriter:
         self.append({"kind": "metadata", "format": FORMAT, **metadata})
 
     def append(self, record: Dict[str, Any]) -> None:
-        self.file.write(json.dumps(record, sort_keys=True) + "\n")
+        # Keys are written in insertion order, e.g. phases in the order the driver times them
+        self.file.write(json.dumps(record) + "\n")
         self.file.flush()
 
     def __enter__(self) -> "ResultWriter":

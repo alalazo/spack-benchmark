@@ -68,8 +68,9 @@ A result file has one JSON record per line. The first record holds the metadata 
 suite, the builtin commit and whether the checkout had uncommitted changes, the host arch, the
 configuration scopes, the compilers in the lockfile and the Spack commit. Each following record is
 a sample, appended as soon as it completes, with its benchmark, series and parameters, its status,
-the time spent in each phase of each solve, and the hashes of the concrete roots. A sample has
-one solve per round for `when_possible`, and one per root for `separately`.
+the time spent in each phase of each solve, the clingo statistics of each solve (atoms, rules,
+bodies, vars, constraints, choices, conflicts and restarts), and the hashes of the concrete
+roots. A sample has one solve per round for `when_possible`, and one per root for `separately`.
 
 ## Comparing two runs
 
@@ -83,6 +84,23 @@ solution changed, then runs a statistical test on the timings of the `ok` sample
 plot. Benchmarks of a series that differ only in one numeric parameter get a panel in the plot,
 with the median time of each phase against that parameter: the `env-roots` suite has one panel
 per kind, with time against the number of roots. It exits with status 1 if any solution changed.
+
+## Reporting on one run
+
+```console
+$ spack solve-benchmark report radiuss.json
+```
+
+`report` prints a markdown report on one result file:
+
+- the median share of each phase in the time of each benchmark, with the time outside the
+  phases as `other`;
+- for each series, the exponent x of a fit of the median time of each phase to k^x, k being
+  the parameter of the series;
+- the median clingo statistics of each benchmark;
+- the benchmarks whose ok samples have more than one solution.
+
+`--filter PATTERN` restricts the report to the benchmarks whose name matches a regular expression.
 
 ## Writing a suite
 

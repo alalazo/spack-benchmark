@@ -18,6 +18,7 @@ from spack.util import tty
 # cannot import.
 from spack_solver_benchmark import isolation, runner, worker
 from spack_solver_benchmark.compare import compare as compare_files
+from spack_solver_benchmark.report import report as report_file
 from spack_solver_benchmark.results import (
     ERROR,
     INVARIANT_FAILED,
@@ -25,6 +26,7 @@ from spack_solver_benchmark.results import (
     TIMEOUT,
     ResultsError,
     ResultWriter,
+    builtin_ref,
     sample_record,
 )
 from spack_solver_benchmark.suite import Benchmark, SuiteError, find_suite, suite_names
@@ -93,6 +95,14 @@ def setup_parser(subparser: argparse.ArgumentParser):
         action="store_true",
     )
 
+    report_parser = sp.add_parser("report", help=report.__doc__)
+    report_parser.add_argument("results", help="result file")
+    report_parser.add_argument(
+        "--filter",
+        metavar="PATTERN",
+        help="report only on the benchmarks whose name matches this regular expression",
+    )
+
 
 def _add_builtin_argument(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
@@ -106,10 +116,6 @@ def _add_builtin_argument(parser: argparse.ArgumentParser) -> None:
 def _builtin(args) -> str:
     """Checkout of spack-packages the recipes are read from."""
     return isolation.checkout_dir(args.builtin or isolation.instance_builtin(spack.config.CONFIG))
-
-
-def _ref(commit: str, dirty: bool) -> str:
-    return f"builtin@{commit}" + (" with uncommitted changes" if dirty else "")
 
 
 def list_suites(args):
@@ -139,6 +145,7 @@ def _record(outcome: runner.Outcome) -> Dict[str, Any]:
         status=INVARIANT_FAILED if failures else OK,
         message="; ".join(failures) or None,
         timers=outcome.value["timers"],
+        statistics=outcome.value["statistics"],
         hashes=outcome.value["hashes"],
     )
 
@@ -188,7 +195,7 @@ def run(args):
                     f"benchmark '{b.name}' takes {b.reuse} specs for reuse, the reuse lockfile "
                     f"of {suite.name} has {reuse_set} reusable specs"
                 )
-        ref = _ref(inputs["builtin"], inputs["builtin_dirty"])
+        ref = builtin_ref(inputs["builtin"], inputs["builtin_dirty"])
         reuse = "" if reuse_set is None else f", {reuse_set} specs in reuse lockfile"
         tty.msg(
             f"suite {suite.name}: {ref}, {inputs['arch']}, {compilers} compilers from "
@@ -247,11 +254,16 @@ def compare(args):
     return compare_files(args.before, args.after, plot=args.output, share_y=not args.no_share_y)
 
 
+def report(args):
+    """report on one result file: phase shares, growth per series, clingo statistics, ties"""
+    report_file(args.results, filter=args.filter)
+
+
 def regenerate(args):
     """concretize the lockfiles of a suite again, in the configuration of the suite"""
     suite = find_suite(args.suite)
     builtin = _builtin(args)
-    ref = _ref(*isolation.checkout_state(builtin))
+    ref = builtin_ref(*isolation.checkout_state(builtin))
     tty.msg(f"Concretizing the lockfiles of suite {args.suite} with {ref}...")
     with tempfile.TemporaryDirectory(prefix="spack-benchmark-") as run_dir:
         lockfiles = runner.call(worker.regenerate, (suite.path, run_dir, builtin))
@@ -260,7 +272,13 @@ def regenerate(args):
 
 
 def solve_benchmark(parser, args):
-    action = {"list": list_suites, "run": run, "regenerate": regenerate, "compare": compare}
+    action = {
+        "list": list_suites,
+        "run": run,
+        "regenerate": regenerate,
+        "compare": compare,
+        "report": report,
+    }
     try:
         return action[args.subcommand](args)
     except (SuiteError, ResultsError, runner.TaskError) as e:
