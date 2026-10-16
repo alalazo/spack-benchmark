@@ -16,6 +16,7 @@ import spack.util.git
 
 import spack_solver_benchmark.suite
 from spack_solver_benchmark.compare import PHASES
+from spack_solver_benchmark.profiling import from_json
 from spack_solver_benchmark.results import read
 from spack_solver_benchmark.worker import STATISTICS
 
@@ -251,3 +252,27 @@ def test_run_records_one_timer_per_solve_of_each_kind(statuses_suite, tmp_path):
         "separately": (2, 2),
         "when_possible": (2, 2),
     }
+
+
+def test_run_profile_matches_the_timers(statuses_suite, tmp_path):
+    """The profile has the time of setup within a few points of the share the timer gives it."""
+    output = str(tmp_path / "a.json")
+    solve_benchmark("run", statuses_suite, "--filter", "^ok ", "--profile", "-o", output)
+    metadata, samples = read(output)
+    assert metadata["profile"] is True
+    assert [s["profile"] is None for s in samples].count(True) == 1
+    (sample,) = [s for s in samples if s["profile"] is not None]
+    assert sample["status"] == "ok"
+
+    profile = from_json(sample["profile"])
+    setup = sum(
+        seconds
+        for stack, seconds in profile.items()
+        if any(frame.startswith("setup (spack/solver/asp.py:") for frame in stack)
+    )
+    (timer,) = sample["timers"]
+    assert abs(setup / sum(profile.values()) - timer["setup"] / timer["total"]) < 0.05
+
+    out = solve_benchmark("report", output)
+    assert "| ok [kind=together, roots=1] |         1 |" in out
+    assert "| _run_clingo (spack/solver/asp.py:" in out

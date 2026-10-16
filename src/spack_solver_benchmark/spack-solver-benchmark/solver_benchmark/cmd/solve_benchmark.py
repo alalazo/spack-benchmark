@@ -75,6 +75,11 @@ def setup_parser(subparser: argparse.ArgumentParser):
         help="run the samples in suite order, instead of in random order",
         action="store_true",
     )
+    run_parser.add_argument(
+        "--profile",
+        help="add one profiled sample per benchmark, left out of timing statistics",
+        action="store_true",
+    )
 
     regenerate_parser = sp.add_parser("regenerate", help=regenerate.__doc__)
     regenerate_parser.add_argument("suite", help="name of the suite")
@@ -101,6 +106,11 @@ def setup_parser(subparser: argparse.ArgumentParser):
         "--filter",
         metavar="PATTERN",
         help="report only on the benchmarks whose name matches this regular expression",
+    )
+    report_parser.add_argument(
+        "--focus",
+        metavar="PATTERN",
+        help="profile only the stacks with a frame matching this regular expression",
     )
 
 
@@ -147,6 +157,7 @@ def _record(outcome: runner.Outcome) -> Dict[str, Any]:
         timers=outcome.value["timers"],
         statistics=outcome.value["statistics"],
         hashes=outcome.value["hashes"],
+        profile=outcome.value["profile"],
     )
 
 
@@ -206,11 +217,11 @@ def run(args):
             runner.Task(
                 b,
                 worker.solve,
-                worker.SampleRequest(suite.path, run_dir, builtin, b.name),
+                worker.SampleRequest(suite.path, run_dir, builtin, b.name, profile),
                 b.timeout,
             )
             for b in benchmarks
-            for _ in range(args.repetitions)
+            for profile in [False] * args.repetitions + ([True] if args.profile else [])
         ]
         if not args.no_shuffle:
             random.shuffle(tasks)
@@ -219,6 +230,7 @@ def run(args):
             "suite": suite.name,
             "spack": spack.get_spack_commit(),
             "repetitions": args.repetitions,
+            "profile": args.profile,
             "filter": args.filter,
             **inputs,
         }
@@ -233,6 +245,7 @@ def run(args):
                 print(
                     f"{seconds:7.1f}s  [{100 * done / len(tasks):3.0f}%]  "
                     f"{record['status']:<16}  {record['benchmark']}"
+                    + (" (profiled)" if record["profile"] else "")
                     + (f": {message}" if message else ""),
                     flush=True,
                 )
@@ -255,8 +268,8 @@ def compare(args):
 
 
 def report(args):
-    """report on one result file: phase shares, growth per series, clingo statistics, ties"""
-    report_file(args.results, filter=args.filter)
+    """report on one result file: phase shares, growth, clingo statistics, ties and profile"""
+    report_file(args.results, filter=args.filter, focus=args.focus)
 
 
 def regenerate(args):

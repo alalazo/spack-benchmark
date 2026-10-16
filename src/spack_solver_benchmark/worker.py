@@ -11,6 +11,7 @@ The command module is loaded by Spack under a synthetic ``spack.extensions.*`` n
 that no fresh interpreter can import, so the target cannot live there.
 """
 
+import contextlib
 import functools
 import importlib
 import multiprocessing
@@ -23,7 +24,7 @@ import spack.traverse
 import spack.util.timer
 from spack.concretize_ui import SolveKind
 
-from . import isolation
+from . import isolation, profiling
 from .suite import Solved, load_suite
 
 NO_COMPILER_DETECTION = "spack_solver_benchmark.no_compiler_detection"
@@ -65,6 +66,8 @@ class SampleRequest(NamedTuple):
     builtin: str
     #: Name of the benchmark
     benchmark: str
+    #: Whether to profile the solve
+    profile: bool = False
 
 
 def _timings(timer: spack.util.timer.Timer) -> Dict[str, float]:
@@ -112,7 +115,7 @@ def _concretize(
 
 
 def solve(request: SampleRequest) -> Dict[str, Any]:
-    """Solve a benchmark once, and check its invariants."""
+    """Solve a benchmark once, and check its invariants. If requested, profile the solve."""
     suite = load_suite(request.suite)
     benchmark = suite.benchmarks[request.benchmark]
     context = isolation.bind(suite, request.run_dir, request.builtin)
@@ -121,15 +124,19 @@ def solve(request: SampleRequest) -> Dict[str, Any]:
     if benchmark.reuse:
         reuse_set = isolation.lockfile_reuse_set(context, request.run_dir)[: benchmark.reuse]
     offered = [*spack.traverse.traverse_nodes(compilers), *reuse_set]
-    solver = asp.Solver(context=context, specs_factory=isolation.reuse_factory(offered))
-    driver = solver.driver = _TimedDriver(solver.driver)
-    roots = _concretize(solver, benchmark.kind, [spack.spec.Spec(s) for s in benchmark.specs])
+    sampler = profiling.StackSampler() if request.profile else None
+    with sampler or contextlib.nullcontext():
+        solver = asp.Solver(context=context, specs_factory=isolation.reuse_factory(offered))
+        driver = solver.driver = _TimedDriver(solver.driver)
+        specs = [spack.spec.Spec(s) for s in benchmark.specs]
+        roots = _concretize(solver, benchmark.kind, specs)
     solved = Solved(roots=roots, reuse_set=reuse_set)
     return {
         "timers": driver.timers,
         "statistics": driver.statistics,
         "hashes": [root.dag_hash() for root in roots],
         "failures": [msg for check in benchmark.invariants if (msg := check(solved))],
+        "profile": profiling.to_json(sampler.profile) if sampler else None,
     }
 
 

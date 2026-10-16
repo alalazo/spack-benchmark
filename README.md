@@ -69,8 +69,16 @@ suite, the builtin commit and whether the checkout had uncommitted changes, the 
 configuration scopes, the compilers in the lockfile and the Spack commit. Each following record is
 a sample, appended as soon as it completes, with its benchmark, series and parameters, its status,
 the time spent in each phase of each solve, the clingo statistics of each solve (atoms, rules,
-bodies, vars, constraints, choices, conflicts and restarts), and the hashes of the concrete
-roots. A sample has one solve per round for `when_possible`, and one per root for `separately`.
+bodies, vars, constraints, choices, conflicts and restarts), the hashes of the concrete roots,
+and its profile if it was profiled. A sample has one solve per round for `when_possible`, and one
+per root for `separately`.
+
+### Profiling
+
+`--profile` adds one profiled sample per benchmark. A thread of the worker reads the Python stack
+of the solve every 10 ms, and attributes to it the time since the previous reading. Time spent in
+clingo shows up as `_run_clingo`. Profiled samples are left out of the timings of `compare` and
+`report`.
 
 ## Comparing two runs
 
@@ -98,9 +106,16 @@ $ spack solve-benchmark report radiuss.json
 - for each series, the exponent x of a fit of the median time of each phase to k^x, k being
   the parameter of the series;
 - the median clingo statistics of each benchmark;
-- the benchmarks whose ok samples have more than one solution.
+- the benchmarks whose ok samples have more than one solution;
+- if the file has profiled samples, the functions with the most own time in their profiles: the
+  share of the sampled time in which a function is the innermost frame (own), or anywhere in the
+  stack (inclusive).
 
-`--filter PATTERN` restricts the report to the benchmarks whose name matches a regular expression.
+`--filter PATTERN` restricts the report to the benchmarks whose name matches a regular expression,
+and `--focus PATTERN` restricts the profile to the stacks with a frame matching one. Frames are
+written as `function (file:line)`, with the path of the file in its `sys.path` entry and the first
+line of the function, e.g. `reorder_flags (spack/solver/asp.py:3182)`, so
+`--focus '^reorder_flags '` selects the post-processing of the flags of a solve.
 
 ## Writing a suite
 

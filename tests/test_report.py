@@ -1,6 +1,7 @@
 # Copyright Spack Project Developers. See COPYRIGHT file for details.
 #
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
+from spack_solver_benchmark.profiling import to_json
 from spack_solver_benchmark.report import report
 from spack_solver_benchmark.results import OK, TIMEOUT, ResultWriter, sample_record
 
@@ -67,3 +68,41 @@ def test_report(tmp_path, capsys):
 
     assert "| mfem [compilers=4]  |     400 |     800 |" in out
     assert "| mfem [compilers=2] |           2 |            3 |" in out
+
+
+def profiled(total, profile):
+    record = sample(2, total)
+    record["profile"] = to_json(profile)
+    return record
+
+
+def test_report_profile(tmp_path, capsys):
+    """The profiled sample is left out of the phase shares, whose total stays 4 s."""
+    samples = [sample(2, 4.0), sample(2, 4.0)]
+    samples.append(
+        profiled(
+            40.0,
+            {
+                ("main (a.py:1)", "setup (b.py:1)", "rules (b.py:9)"): 3.0,
+                ("main (a.py:1)", "setup (b.py:1)"): 1.0,
+                ("main (a.py:1)", "solve (c.py:1)"): 4.0,
+            },
+        )
+    )
+    path = write(tmp_path / "a.json", samples)
+    report(path)
+    out = capsys.readouterr().out
+    assert "3 samples, 0 not ok, 1 profiled" in out
+    assert "| mfem [compilers=2] |         2 |        4.00 |" in out
+    assert "8.00 s sampled in 1 profiled samples. Top 20 functions" in out
+    assert "| solve (c.py:1) |    50.0 |          50.0 |" in out
+    assert "| rules (b.py:9) |    37.5 |          37.5 |" in out
+    assert "| setup (b.py:1) |    12.5 |          50.0 |" in out
+    assert "| main (a.py:1)" not in out
+
+    report(path, focus="^setup ")
+    out = capsys.readouterr().out
+    assert "4.00 s sampled in 1 profiled samples, in stacks with a frame matching `^setup `" in out
+    assert "| rules (b.py:9) |    75.0 |          75.0 |" in out
+    assert "| setup (b.py:1) |    25.0 |         100.0 |" in out
+    assert "solve (c.py:1)" not in out

@@ -11,7 +11,7 @@ import json
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: Version of the result file format
-FORMAT = 2
+FORMAT = 3
 
 #: Statuses of a sample
 OK, TIMEOUT, INVARIANT_FAILED, ERROR = "ok", "timeout", "invariant-failed", "error"
@@ -41,10 +41,12 @@ def sample_record(
     timers: Sequence[Dict[str, float]] = (),
     statistics: Sequence[Dict[str, int]] = (),
     hashes: Sequence[str] = (),
+    profile: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """A sample record. ``timers`` has the duration of each phase of each driver call, and its
     whole duration under ``"total"``. ``statistics`` has the clingo statistics of each driver
-    call. ``hashes`` are the DAG hashes of the concrete roots.
+    call. ``hashes`` are the DAG hashes of the concrete roots. ``profile`` is the profile of a
+    profiled sample, see :func:`spack_solver_benchmark.profiling.to_json`, and None otherwise.
     """
     return {
         "kind": "sample",
@@ -56,6 +58,7 @@ def sample_record(
         "timers": list(timers),
         "statistics": list(statistics),
         "hashes": list(hashes),
+        "profile": profile,
     }
 
 

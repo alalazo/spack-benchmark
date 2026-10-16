@@ -2,28 +2,36 @@
 #
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 """Report on one result file of ``spack solve-benchmark run``: phase shares, growth per series,
-clingo statistics and ties.
+clingo statistics, ties and profile.
 """
 
+import collections
 import re
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
 
 import numpy as np
 import pandas as pd
 from tabulate import tabulate
 
+from . import profiling
 from .compare import Samples, is_number, sample_sums, series, ties
 from .results import OK, builtin_ref, read
 
+#: Number of functions in the profile table
+TOP = 20
 
-def report(path: str, *, filter: Optional[str] = None) -> None:
-    """Print a markdown report on a result file. ``filter`` selects benchmarks by name."""
+
+def report(path: str, *, filter: Optional[str] = None, focus: Optional[str] = None) -> None:
+    """Print a markdown report on a result file. ``filter`` selects benchmarks by name, and
+    ``focus`` the stacks of the profile with a frame matching it.
+    """
     metadata, samples = read(path)
     if filter:
         samples = [s for s in samples if re.search(filter, s["benchmark"])]
     # Tables list benchmarks by series, then by parameter values
     samples.sort(key=_benchmark_order)
     measured = [s for s in samples if s["status"] == OK]
+    profiled = [s for s in measured if s["profile"]]
     phases = [k for k in _keys(measured, "timers") if k != "total"]
     timings = sample_sums(measured, "timers", [*phases, "total"])
     timings["other"] = timings["total"] - timings[phases].sum(axis=1)
@@ -35,7 +43,7 @@ def report(path: str, *, filter: Optional[str] = None) -> None:
     print(
         f"Suite `{metadata.get('suite')}`, {ref}, {metadata.get('arch')}, "
         f"Spack {metadata.get('spack')}. {len(samples)} samples, "
-        f"{len(samples) - len(measured)} not ok.\n"
+        f"{len(samples) - len(measured)} not ok, {len(profiled)} profiled.\n"
     )
 
     print("## Phase shares (median)\n")
@@ -49,7 +57,11 @@ def report(path: str, *, filter: Optional[str] = None) -> None:
     _print_table(*_statistics(measured))
 
     print("## Ties between optimal solutions\n")
-    _print_table(*_ties(ties(measured), counts))
+    _print_table(*_ties(ties(measured), collections.Counter(s["benchmark"] for s in measured)))
+
+    if profiled:
+        print("## Profile\n")
+        _print_profile(profiled, focus)
 
 
 def _print_table(headers: Sequence[str], rows: List[List[Any]], *, labels: int = 1) -> None:
@@ -114,6 +126,33 @@ def _statistics(samples: Samples):
     return ["benchmark", *columns], rows
 
 
-def _ties(solutions: Dict[str, int], counts: pd.Series):
+def _ties(solutions: Dict[str, int], counts: Mapping[str, int]):
     rows = [[name, solutions[name], count] for name, count in counts.items() if name in solutions]
     return ["benchmark", "solutions", "ok samples"], rows
+
+
+def _print_profile(samples: Samples, focus: Optional[str]) -> None:
+    """Print the functions with the most own time in the profiles of the samples."""
+    pattern = re.compile(focus) if focus else None
+    own: Dict[str, float] = {}
+    inclusive: Dict[str, float] = {}
+    total = 0.0
+    for s in samples:
+        profile = profiling.from_json(s["profile"])
+        for stack, seconds in profile.items():
+            if pattern and not any(pattern.search(frame) for frame in stack):
+                continue
+            total += seconds
+            own[stack[-1]] = own.get(stack[-1], 0.0) + seconds
+            for frame in set(stack):
+                inclusive[frame] = inclusive.get(frame, 0.0) + seconds
+    where = f", in stacks with a frame matching `{focus}`" if focus else ""
+    print(
+        f"{total:.2f} s sampled in {len(samples)} profiled samples{where}. Top {TOP} functions "
+        "by own time, in percent of those seconds.\n"
+    )
+    rows = [
+        [frame, f"{100 * own[frame] / total:.1f}", f"{100 * inclusive[frame] / total:.1f}"]
+        for frame in sorted(own, key=own.__getitem__, reverse=True)[:TOP]
+    ]
+    _print_table(["function", "own %", "inclusive %"], rows)

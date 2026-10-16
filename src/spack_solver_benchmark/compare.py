@@ -31,8 +31,8 @@ def check_comparable(before: Dict[str, Any], after: Dict[str, Any]) -> None:
 
 
 def sample_sums(samples: Samples, field: str, columns: List[str]) -> pd.DataFrame:
-    """One row per ok sample, with each column of ``field`` summed over the driver calls of the
-    sample. A column missing from a driver call counts as 0.
+    """One row per ok sample that was not profiled, with each column of ``field`` summed over the
+    driver calls of the sample. A column missing from a driver call counts as 0.
     """
     rows = [
         {
@@ -40,13 +40,15 @@ def sample_sums(samples: Samples, field: str, columns: List[str]) -> pd.DataFram
             **{c: sum(call.get(c, 0) for call in s[field]) for c in columns},
         }
         for s in samples
-        if s["status"] == OK
+        if s["status"] == OK and s["profile"] is None
     ]
     return pd.DataFrame(rows, columns=["benchmark", *columns])
 
 
 def timings(samples: Samples) -> pd.DataFrame:
-    """Phase durations of the ok samples, summed over the driver calls of each sample."""
+    """Phase durations of the ok samples that were not profiled, summed over the driver calls of
+    each sample.
+    """
     return sample_sums(samples, "timers", TIMING_COLS)
 
 

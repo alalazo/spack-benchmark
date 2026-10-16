@@ -4,6 +4,7 @@
 import pytest
 
 from spack_solver_benchmark.compare import compare, series
+from spack_solver_benchmark.profiling import to_json
 from spack_solver_benchmark.results import OK, TIMEOUT, ResultsError, ResultWriter, sample_record
 
 METADATA = {"suite": "radiuss", "builtin": "aaaa", "arch": "linux-ubuntu24.04-alderlake"}
@@ -123,3 +124,16 @@ def test_series_per_value_of_the_other_parameters():
             "env [kind=when_possible, roots=8]": 8,
         },
     }
+
+
+def test_profiled_samples_are_left_out_of_the_performance_comparison(tmp_path, capsys):
+    """With the profiled sample, the median setup time of mfem before would be 12.62 s."""
+    before = [ok(name, 1.0, [name]) for name in ("mfem", "hypre", "raja")]
+    profiled = ok("mfem", 100.0, ["mfem"])
+    profiled["profile"] = to_json({("main (a.py:1)",): 100.0})
+    before.append(profiled)
+    after = [ok(name, 0.5, [name]) for name in ("mfem", "hypre", "raja")]
+    a, b = write(tmp_path / "a.json", before), write(tmp_path / "b.json", after)
+    assert compare(a, b, plot=str(tmp_path / "plot.png")) == 0
+    out = capsys.readouterr().out
+    assert "| mfem        |            0.25 |           0.12 |     0.5 |              -50 |" in out
