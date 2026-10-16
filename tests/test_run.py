@@ -1,14 +1,15 @@
 # Copyright Spack Project Developers. See COPYRIGHT file for details.
 #
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
-"""End-to-end tests of ``spack solve-benchmark run``, reading recipes from the builtin repository
-of the Spack running the tests.
+"""End-to-end tests of ``spack solve-benchmark run`` and ``regenerate``, reading recipes from the
+builtin repository of the Spack running the tests.
 """
 
 import shutil
 
 import pytest
 
+import spack.environment
 import spack.main
 import spack.repo
 import spack.util.git
@@ -26,7 +27,7 @@ SUITE.add(name="unsat", spec="zlib-ng@99999")
 SUITE.add(
     name="first",
     spec="libpng",
-    params={"compilers": 1},
+    compilers=1,
     invariants=[satisfies("libpng %c=gcc@13.5.0")],
 )
 """
@@ -110,11 +111,89 @@ def test_run_refuses_builtin_that_is_not_a_checkout(statuses_suite, tmp_path):
 
 def test_run_refuses_more_compilers_than_the_lockfile_has(statuses_suite, tmp_path):
     suite_py = tmp_path / "suites" / statuses_suite / "suite.py"
-    suite_py.write_text(
-        SUITE_PY + 'SUITE.add(name="many", spec="zlib-ng", params={"compilers": 3})\n'
-    )
+    suite_py.write_text(SUITE_PY + 'SUITE.add(name="many", spec="zlib-ng", compilers=3)\n')
     output = tmp_path / "a.json"
     solve_benchmark("run", statuses_suite, "-o", str(output), fail_on_error=False)
     message = "benchmark 'many [compilers=3]' takes 3 compilers, the lockfile of statuses has 2"
     assert message in str(solve_benchmark.error)
     assert not output.exists()
+
+
+def test_run_offers_the_first_k_reusable_specs_of_the_reuse_lockfile(statuses_suite, tmp_path):
+    """The compiler environment of radiuss is used as reuse environment. Two of its 38 specs are
+    not reusable in the suite: compiler-wrapper, and the external gcc bootstrapping the compilers,
+    which the suite configuration does not declare.
+    """
+    suite_dir = tmp_path / "suites" / statuses_suite
+    shutil.copytree(suite_dir / "compilers", suite_dir / "reuse")
+    (suite_dir / "suite.py").write_text(
+        SUITE_PY.replace("import Suite,", "import Suite, reused,")
+        + 'SUITE.add(name="reused", spec="zlib-ng", reuse=36, invariants=[reused("zlib-ng")])\n'
+    )
+    output = str(tmp_path / "a.json")
+    solve_benchmark("run", statuses_suite, "--filter", "reused", "-o", output)
+    metadata, samples = read(output)
+    assert metadata["reuse_set"] == 36
+    assert [(s["benchmark"], s["status"]) for s in samples] == [("reused [reuse=36]", "ok")]
+
+
+def test_run_refuses_more_specs_than_the_reuse_lockfile_has(statuses_suite, tmp_path):
+    suite_dir = tmp_path / "suites" / statuses_suite
+    (suite_dir / "suite.py").write_text(
+        SUITE_PY + 'SUITE.add(name="many", spec="zlib-ng", reuse=37)\n'
+    )
+    output = tmp_path / "a.json"
+    solve_benchmark("run", statuses_suite, "-o", str(output), fail_on_error=False)
+    message = "benchmark 'many [reuse=37]' takes specs for reuse, statuses has no reuse lockfile"
+    assert message in str(solve_benchmark.error)
+
+    shutil.copytree(suite_dir / "compilers", suite_dir / "reuse")
+    solve_benchmark("run", statuses_suite, "-o", str(output), fail_on_error=False)
+    message = (
+        "benchmark 'many [reuse=37]' takes 37 specs for reuse, the reuse lockfile of statuses "
+        "has 36 reusable specs"
+    )
+    assert message in str(solve_benchmark.error)
+    assert not output.exists()
+
+
+REUSE_YAML = """
+spack:
+  specs: [libpng, lz4]
+  view: false
+  concretizer:
+    unify: false
+"""
+
+
+def test_regenerate_writes_the_lockfiles_of_the_suite(statuses_suite, tmp_path):
+    """The two roots are solved in parallel by workers that would detect the compilers of the
+    host, and prefer them to the compilers in the lockfile.
+    """
+    suite_dir = tmp_path / "suites" / statuses_suite
+    (suite_dir / "reuse").mkdir()
+    (suite_dir / "reuse" / "spack.yaml").write_text(REUSE_YAML)
+    out = solve_benchmark("regenerate", statuses_suite)
+    assert "wrote compilers/spack.lock, 2 roots" in out
+    assert "wrote reuse/spack.lock, 2 roots" in out
+
+    compilers = spack.environment.Environment(str(suite_dir / "compilers")).concrete_roots()
+    assert [c.format("{name}@{version.up_to_2}") for c in compilers] == ["gcc@13.5", "gcc@14.4"]
+    for root in spack.environment.Environment(str(suite_dir / "reuse")).concrete_roots():
+        assert root["c"].dag_hash() == compilers[1].dag_hash()
+
+
+def test_regenerate_writes_no_lockfile_if_one_fails(statuses_suite, tmp_path):
+    suite_dir = tmp_path / "suites" / statuses_suite
+    (suite_dir / "compilers" / "spack.lock").unlink()
+    # A cheaper compiler environment, since only the reuse environment has to fail
+    manifest = suite_dir / "compilers" / "spack.yaml"
+    manifest.write_text(
+        manifest.read_text().replace("  - gcc@13.5\n  - gcc@14\n", "  - zlib-ng\n")
+    )
+    (suite_dir / "reuse").mkdir()
+    (suite_dir / "reuse" / "spack.yaml").write_text(REUSE_YAML.replace("lz4", "no-such-package"))
+    solve_benchmark("regenerate", statuses_suite, fail_on_error=False)
+    assert "no-such-package" in str(solve_benchmark.error)
+    assert not (suite_dir / "compilers" / "spack.lock").exists()
+    assert not (suite_dir / "reuse" / "spack.lock").exists()

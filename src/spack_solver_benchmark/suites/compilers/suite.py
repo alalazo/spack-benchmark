@@ -11,7 +11,7 @@ for spec in SPECS:
         SUITE.add(
             name=spec,
             spec=spec,
-            params={"compilers": k},
+            compilers=k,
             # Nodes reused from the DAG of a compiler link to the runtime of the compiler that
             # built them
             invariants=[satisfies(spec), no_duplicates(allow=["gcc-runtime"])],

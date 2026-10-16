@@ -8,7 +8,9 @@ object, and the data files the suite needs:
 
 - ``config/``: a Spack configuration scope, setting e.g. the target granularity;
 - ``compilers/``: an environment whose ``spack.lock`` holds the concrete compilers offered for
-  reuse during every solve, in the order benchmarks take them.
+  reuse during every solve, in the order benchmarks take them;
+- ``reuse/``: optionally, an environment whose ``spack.lock`` holds the concrete specs that
+  benchmarks with a ``reuse`` parameter take their reuse set from.
 
 Suite modules are loaded by path with :func:`load_suite`, both in the command and in every worker
 process, so they do not need to be importable or picklable.
@@ -28,15 +30,25 @@ SUITES_DIR = os.path.join(os.path.dirname(__file__), "suites")
 #: Default per-sample timeout, in seconds
 DEFAULT_TIMEOUT = 300.0
 
-#: An invariant gets the concrete roots of a solve, and returns an error message on failure
-Invariant = Callable[[List[spack.spec.Spec]], Optional[str]]
+
+class Solved(NamedTuple):
+    """What a sample produced, passed to the invariants of its benchmark."""
+
+    #: Concrete roots of the solve
+    roots: List[spack.spec.Spec]
+    #: Specs offered for reuse from the reuse lockfile
+    reuse_set: List[spack.spec.Spec]
+
+
+#: An invariant gets what a sample produced, and returns an error message on failure
+Invariant = Callable[[Solved], Optional[str]]
 
 
 def satisfies(constraint: str) -> Invariant:
     """Invariant requiring every concrete root to satisfy a constraint."""
 
-    def check(roots: List[spack.spec.Spec]) -> Optional[str]:
-        for root in roots:
+    def check(solved: Solved) -> Optional[str]:
+        for root in solved.roots:
             if not root.satisfies(constraint):
                 return f"{root.name} does not satisfy '{constraint}'"
         return None
@@ -49,13 +61,37 @@ def no_duplicates(*, allow: Sequence[str] = ()) -> Invariant:
     dependencies of every concrete root, except for the packages in ``allow``.
     """
 
-    def check(roots: List[spack.spec.Spec]) -> Optional[str]:
-        for root in roots:
+    def check(solved: Solved) -> Optional[str]:
+        for root in solved.roots:
             seen = set()
             for node in root.traverse(deptype=("link", "run")):
                 if node.name in seen and node.name not in allow:
                     return f"{root.name} has more than one link or run dependency on {node.name}"
                 seen.add(node.name)
+        return None
+
+    return check
+
+
+def reused(constraint: str) -> Invariant:
+    """Invariant requiring every concrete root to be in the reuse set, when the reuse set has a
+    spec satisfying a constraint.
+    """
+    abstract = spack.spec.Spec(constraint)
+
+    def check(solved: Solved) -> Optional[str]:
+        candidates = [
+            s for s in solved.reuse_set if s.name == abstract.name and s.satisfies(abstract)
+        ]
+        if not candidates:
+            return None
+        hashes = {s.dag_hash() for s in solved.reuse_set}
+        for root in solved.roots:
+            if root.dag_hash() not in hashes:
+                return (
+                    f"{root.name} was not reused, but {len(candidates)} specs in the reuse set "
+                    f"satisfy '{constraint}'"
+                )
         return None
 
     return check
@@ -85,6 +121,11 @@ class Benchmark(NamedTuple):
         """Number of compilers from the suite lockfile offered for reuse, None for all."""
         return self.params.get("compilers")
 
+    @property
+    def reuse(self) -> Optional[int]:
+        """Number of specs from the reuse lockfile offered for reuse, None for no reuse set."""
+        return self.params.get("reuse")
+
 
 class Suite:
     """A set of benchmarks sharing one configuration scope and one compiler lockfile."""
@@ -103,16 +144,30 @@ class Suite:
         name: str,
         spec: str,
         params: Optional[Dict[str, Any]] = None,
+        compilers: Optional[int] = None,
+        reuse: Optional[int] = None,
         timeout: float = DEFAULT_TIMEOUT,
         invariants: Sequence[Invariant] = (),
     ) -> None:
         """Add a benchmark to the suite. ``name`` is the name of its series, ``params`` tell
-        apart the benchmarks of a series. The ``compilers`` parameter, if present, is the number
-        of compilers from the lockfile offered for reuse.
+        apart the benchmarks of a series.
+
+        ``compilers`` is the number of compilers from the compiler lockfile offered for reuse,
+        all of them if None. ``reuse`` is the number of specs from the reuse lockfile offered for
+        reuse, none if None. Both are added to the parameters of the benchmark.
         """
+        params = dict(params or {})
+        for key, value in (("compilers", compilers), ("reuse", reuse)):
+            if key in params:
+                raise ValueError(f"set '{key}' with the keyword argument of Suite.add")
+            if value is None:
+                continue
+            if not isinstance(value, int) or value < 0:
+                raise ValueError(f"'{key}' must be a non-negative integer, not {value!r}")
+            params[key] = value
         benchmark = Benchmark(
             series=name,
-            params=dict(params or {}),
+            params=params,
             spec=spec,
             timeout=timeout,
             invariants=list(invariants),
@@ -137,6 +192,10 @@ class Suite:
     @property
     def compilers_dir(self) -> str:
         return os.path.join(self.path, "compilers")
+
+    @property
+    def reuse_dir(self) -> str:
+        return os.path.join(self.path, "reuse")
 
 
 class SuiteError(Exception):

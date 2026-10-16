@@ -11,7 +11,7 @@ repository, whose commit is recorded in the results.
 
 import os
 import shutil
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import spack.binary_distribution
 import spack.caches
@@ -20,6 +20,7 @@ import spack.context
 import spack.environment
 import spack.platforms
 import spack.repo
+import spack.solver.asp
 import spack.spec
 import spack.store
 import spack.traverse
@@ -60,17 +61,24 @@ def checkout_state(path: str) -> Tuple[str, bool]:
     return commit, bool(status.strip())
 
 
-def copy_compilers(suite: Suite, run_dir: str) -> None:
-    """Copy the compiler environment of the suite to the run directory, since reading an
-    environment writes a lock file next to it.
+def copy_environments(suite: Suite, run_dir: str) -> None:
+    """Copy the compiler environment of the suite, and its reuse environment if it has one, to
+    the run directory, since reading an environment writes a lock file next to it.
     """
-    shutil.copytree(
-        suite.compilers_dir, _compilers_env(run_dir), ignore=shutil.ignore_patterns(".spack-env")
-    )
+    for source, destination in (
+        (suite.compilers_dir, _compilers_env(run_dir)),
+        (suite.reuse_dir, _reuse_env(run_dir)),
+    ):
+        if os.path.isdir(source):
+            shutil.copytree(source, destination, ignore=shutil.ignore_patterns(".spack-env"))
 
 
 def _compilers_env(run_dir: str) -> str:
     return os.path.join(run_dir, "compilers")
+
+
+def _reuse_env(run_dir: str) -> str:
+    return os.path.join(run_dir, "reuse")
 
 
 def lockfile_compilers(run_dir: str) -> List[spack.spec.Spec]:
@@ -80,11 +88,36 @@ def lockfile_compilers(run_dir: str) -> List[spack.spec.Spec]:
     return spack.environment.Environment(_compilers_env(run_dir)).concrete_roots()
 
 
-def compilers_factory(compilers: List[spack.spec.Spec]) -> SpecFiltersFactory:
-    """Reuse source offering the compilers passed as argument, and their dependencies."""
+def lockfile_reuse_set(
+    context: spack.context.SpackContext, run_dir: str
+) -> Optional[List[spack.spec.Spec]]:
+    """Nodes of the reuse lockfile copied to the run directory that the solver can reuse,
+    dependencies first, so that the first k nodes are a reuse set closed under dependencies.
+    None if the suite has no reuse lockfile.
+    """
+    if not os.path.isdir(_reuse_env(run_dir)):
+        return None
+    roots = spack.environment.Environment(_reuse_env(run_dir)).concrete_roots()
+    nodes = spack.traverse.traverse_nodes(roots, order="post", key=spack.traverse.by_dag_hash)
+    return _reusable(context, list(nodes))
+
+
+def _reusable(
+    context: spack.context.SpackContext, specs: List[spack.spec.Spec]
+) -> List[spack.spec.Spec]:
+    """Specs that the solver accepts for reuse, among those passed as argument."""
+    solver = spack.solver.asp.Solver(context=context, specs_factory=reuse_factory(specs))
+    accepted = {s.dag_hash() for s in solver.selector.reusable_specs([])}
+    return [s for s in specs if s.dag_hash() in accepted]
+
+
+def reuse_factory(specs: List[spack.spec.Spec]) -> SpecFiltersFactory:
+    """Reuse source offering the specs passed as argument, which must include their own
+    dependencies.
+    """
 
     def factory(is_reusable, configuration) -> List[SpecFilter]:
-        return [SpecFilter(lambda: list(spack.traverse.traverse_nodes(compilers)), is_reusable)]
+        return [SpecFilter(lambda: specs, is_reusable)]
 
     return factory
 
@@ -145,7 +178,7 @@ def warm_misc_cache(context: spack.context.SpackContext) -> None:
 
 def describe(context: spack.context.SpackContext, run_dir: str) -> Dict[str, Any]:
     """Inputs of the problem that come from the host, the checkout of the builtin repo and the
-    compiler lockfile.
+    lockfiles of the suite.
     """
     builtin_repo = context.repo.get_repo("builtin").root
     commit, dirty = checkout_state(builtin_repo)
@@ -153,6 +186,7 @@ def describe(context: spack.context.SpackContext, run_dir: str) -> Dict[str, Any
     for compiler in compilers:
         if compiler.external:
             raise SuiteError(f"the compiler lockfile has an external root, {compiler}")
+    reuse_set = lockfile_reuse_set(context, run_dir)
 
     # The host microarchitecture is in the problem even with generic target granularity
     platform = spack.platforms.host()
@@ -163,4 +197,52 @@ def describe(context: spack.context.SpackContext, run_dir: str) -> Dict[str, Any
         "arch": f"{platform.name}-{platform.default_os}-{platform.default}",
         "scopes": [scope.name for scope in context.config.scopes.values()],
         "compilers": [c.format("{name}{@version}{/hash:7}") for c in compilers],
+        "reuse_set": None if reuse_set is None else len(reuse_set),
     }
+
+
+class Regenerated(NamedTuple):
+    #: Lockfile written in the suite, relative to the suite directory
+    lockfile: str
+    roots: int
+    specs: int
+
+
+def regenerate(suite: Suite, run_dir: str, builtin: str) -> List[Regenerated]:
+    """Concretize the environments of a suite in its configuration, reading recipes from the
+    checkout passed as argument, and write their lockfiles in the suite once all are concretized.
+
+    The compiler environment is concretized first, then the reuse environment with the compilers
+    of the new lockfile offered for reuse. Binds the process globals like :func:`bind`.
+    """
+    copy_environments(suite, run_dir)
+    context = bind(suite, run_dir, builtin)
+    envs = [(_concretize_env(_compilers_env(run_dir)), suite.compilers_dir)]
+    if os.path.isdir(suite.reuse_dir):
+        compilers = {"type": "environment", "path": _compilers_env(run_dir)}
+        context.config.push_scope(
+            InternalConfigScope("regenerate", {"concretizer": {"reuse": {"from": [compilers]}}}),
+            priority=ConfigScopePriority.COMMAND_LINE,
+        )
+        envs.append((_concretize_env(_reuse_env(run_dir)), suite.reuse_dir))
+
+    result = []
+    for env, destination in envs:
+        lockfile = os.path.join(destination, "spack.lock")
+        shutil.copyfile(env.lock_path, lockfile)
+        result.append(
+            Regenerated(
+                os.path.relpath(lockfile, suite.path),
+                len(env.concrete_roots()),
+                len(env.all_specs()),
+            )
+        )
+    return result
+
+
+def _concretize_env(env_dir: str) -> spack.environment.Environment:
+    env = spack.environment.Environment(env_dir)
+    with env.manifest.use_config():
+        env.concretize(force=True)
+        env.write()
+    return env

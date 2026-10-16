@@ -21,6 +21,10 @@ from typing import Any, Callable, Dict, Iterable, Iterator, NamedTuple, Sequence
 TERMINATE_GRACE = 5.0
 
 
+class TaskError(Exception):
+    """Raised when the target passed to :func:`call` fails."""
+
+
 class Task(NamedTuple):
     #: Returned in the outcome, to identify the task
     key: Any
@@ -62,6 +66,33 @@ def _stop(process: multiprocessing.process.BaseProcess) -> None:
         process.join()
 
 
+def _start(
+    context: Any, target: Callable[[Any], Any], payload: Any, *, daemon: bool
+) -> Tuple[multiprocessing.connection.Connection, multiprocessing.process.BaseProcess]:
+    reader, writer = context.Pipe(duplex=False)
+    process = context.Process(target=_child, args=(target, payload, writer), daemon=daemon)
+    process.start()
+    # The reader gets EOF if the child exits without sending
+    writer.close()
+    return reader, process
+
+
+def _receive(
+    reader: multiprocessing.connection.Connection, process: multiprocessing.process.BaseProcess
+) -> Tuple[str, Any]:
+    """Status and value sent by a child, once it exited. A child that exits without sending
+    crashed, and its value is the exit code.
+    """
+    try:
+        message = reader.recv()
+    except EOFError:
+        message = None
+    finally:
+        reader.close()
+    process.join()
+    return message or ("crashed", process.exitcode)
+
+
 def run(tasks: Iterable[Task], *, nprocess: int, preload: Sequence[str] = ()) -> Iterator[Outcome]:
     """Run each task in its own process, at most ``nprocess`` at a time, and yield outcomes as
     they complete.
@@ -75,13 +106,7 @@ def run(tasks: Iterable[Task], *, nprocess: int, preload: Sequence[str] = ()) ->
         while pending or running:
             while pending and len(running) < nprocess:
                 task = pending.popleft()
-                reader, writer = context.Pipe(duplex=False)
-                process = context.Process(
-                    target=_child, args=(task.target, task.payload, writer), daemon=True
-                )
-                process.start()
-                # The reader gets EOF if the child exits without sending
-                writer.close()
+                reader, process = _start(context, task.target, task.payload, daemon=True)
                 running[reader] = (task, process, time.monotonic())
 
             deadline = min(start + task.timeout for task, _, start in running.values())
@@ -90,14 +115,7 @@ def run(tasks: Iterable[Task], *, nprocess: int, preload: Sequence[str] = ()) ->
             )
             for reader in ready:
                 task, process, start = running.pop(reader)
-                try:
-                    status, value = reader.recv()
-                except EOFError:
-                    status, value = "crashed", None
-                reader.close()
-                process.join()
-                if status == "crashed":
-                    value = process.exitcode
+                status, value = _receive(reader, process)
                 yield Outcome(task.key, status, value, time.monotonic() - start)
 
             now = time.monotonic()
@@ -111,3 +129,24 @@ def run(tasks: Iterable[Task], *, nprocess: int, preload: Sequence[str] = ()) ->
         for reader, (_, process, _) in running.items():
             _stop(process)
             reader.close()
+
+
+def call(target: Callable[[Any], Any], payload: Any) -> Any:
+    """Call a target in its own process with no timeout, and return its value.
+
+    The process is not a daemon, so the target can start processes of its own. Raises
+    :class:`TaskError` if the target raises, or if the process exits without a result.
+    """
+    reader, process = _start(
+        multiprocessing.get_context("forkserver"), target, payload, daemon=False
+    )
+    try:
+        status, value = _receive(reader, process)
+    except BaseException:
+        _stop(process)
+        raise
+    if status == "crashed":
+        raise TaskError(f"the process exited with code {value}")
+    if status == "error":
+        raise TaskError(value)
+    return value

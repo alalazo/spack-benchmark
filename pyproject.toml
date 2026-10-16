@@ -23,6 +23,7 @@ spack_solver_benchmark = [
     "suites/*/suite.py",
     "suites/*/config/*.yaml",
     "suites/*/compilers/spack.*",
+    "suites/*/reuse/spack.*",
 ]
 
 [tool.black]

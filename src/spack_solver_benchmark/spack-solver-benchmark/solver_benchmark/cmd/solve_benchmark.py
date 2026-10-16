@@ -67,17 +67,16 @@ def setup_parser(subparser: argparse.ArgumentParser):
         metavar="PATTERN",
         help="run only the benchmarks whose name matches this regular expression",
     )
-    run_parser.add_argument(
-        "--builtin",
-        metavar="PATH",
-        help="git checkout of spack-packages to read recipes from "
-        "(default: the builtin repository of this Spack)",
-    )
+    _add_builtin_argument(run_parser)
     run_parser.add_argument(
         "--no-shuffle",
         help="run the samples in suite order, instead of in random order",
         action="store_true",
     )
+
+    regenerate_parser = sp.add_parser("regenerate", help=regenerate.__doc__)
+    regenerate_parser.add_argument("suite", help="name of the suite")
+    _add_builtin_argument(regenerate_parser)
 
     compare_parser = sp.add_parser("compare", help=compare.__doc__)
     compare_parser.add_argument("before", help="first result file (e.g., develop.json)")
@@ -93,6 +92,24 @@ def setup_parser(subparser: argparse.ArgumentParser):
         help="do not share y-axis between phase plots",
         action="store_true",
     )
+
+
+def _add_builtin_argument(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--builtin",
+        metavar="PATH",
+        help="git checkout of spack-packages to read recipes from "
+        "(default: the builtin repository of this Spack)",
+    )
+
+
+def _builtin(args) -> str:
+    """Checkout of spack-packages the recipes are read from."""
+    return isolation.checkout_dir(args.builtin or isolation.instance_builtin(spack.config.CONFIG))
+
+
+def _ref(commit: str, dirty: bool) -> str:
+    return f"builtin@{commit}" + (" with uncommitted changes" if dirty else "")
 
 
 def list_suites(args):
@@ -137,10 +154,14 @@ def run(args):
     benchmarks = suite.select(args.filter)
     if not benchmarks:
         raise SuiteError(f"no benchmark of {suite.name} matches '{args.filter}'")
+    takes_reuse = [b.name for b in benchmarks if b.reuse is not None]
+    if takes_reuse and not os.path.isdir(suite.reuse_dir):
+        raise SuiteError(
+            f"benchmark '{takes_reuse[0]}' takes specs for reuse, {suite.name} has no reuse "
+            "lockfile"
+        )
 
-    builtin = isolation.checkout_dir(
-        args.builtin or isolation.instance_builtin(spack.config.CONFIG)
-    )
+    builtin = _builtin(args)
 
     # Solver performance depends on the order of facts. Shuffling them in each sample makes the
     # median a more reliable measure.
@@ -155,17 +176,23 @@ def run(args):
         if outcome.status != "done":
             raise SuiteError(f"warmup of suite {suite.name} failed: {_failure(outcome)[1]}")
         inputs = outcome.value
-        compilers = len(inputs["compilers"])
+        compilers, reuse_set = len(inputs["compilers"]), inputs["reuse_set"]
         for b in benchmarks:
             if b.compilers is not None and b.compilers > compilers:
                 raise SuiteError(
                     f"benchmark '{b.name}' takes {b.compilers} compilers, the lockfile of "
                     f"{suite.name} has {compilers}"
                 )
-        dirty = " with uncommitted changes" if inputs["builtin_dirty"] else ""
+            if b.reuse is not None and b.reuse > reuse_set:
+                raise SuiteError(
+                    f"benchmark '{b.name}' takes {b.reuse} specs for reuse, the reuse lockfile "
+                    f"of {suite.name} has {reuse_set} reusable specs"
+                )
+        ref = _ref(inputs["builtin"], inputs["builtin_dirty"])
+        reuse = "" if reuse_set is None else f", {reuse_set} specs in reuse lockfile"
         tty.msg(
-            f"suite {suite.name}: builtin@{inputs['builtin']}{dirty}, {inputs['arch']}, "
-            f"{compilers} compilers from lockfile"
+            f"suite {suite.name}: {ref}, {inputs['arch']}, {compilers} compilers from "
+            f"lockfile{reuse}"
         )
 
         tasks = [
@@ -220,9 +247,21 @@ def compare(args):
     return compare_files(args.before, args.after, plot=args.output, share_y=not args.no_share_y)
 
 
+def regenerate(args):
+    """concretize the lockfiles of a suite again, in the configuration of the suite"""
+    suite = find_suite(args.suite)
+    builtin = _builtin(args)
+    ref = _ref(*isolation.checkout_state(builtin))
+    tty.msg(f"Concretizing the lockfiles of suite {args.suite} with {ref}...")
+    with tempfile.TemporaryDirectory(prefix="spack-benchmark-") as run_dir:
+        lockfiles = runner.call(worker.regenerate, (suite.path, run_dir, builtin))
+    for written in lockfiles:
+        tty.msg(f"wrote {written.lockfile}, {written.roots} roots, {written.specs} specs")
+
+
 def solve_benchmark(parser, args):
-    action = {"list": list_suites, "run": run, "compare": compare}
+    action = {"list": list_suites, "run": run, "regenerate": regenerate, "compare": compare}
     try:
         return action[args.subcommand](args)
-    except (SuiteError, ResultsError) as e:
+    except (SuiteError, ResultsError, runner.TaskError) as e:
         raise spack.error.SpackError(str(e)) from e

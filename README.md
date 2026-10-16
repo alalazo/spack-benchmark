@@ -16,6 +16,7 @@ $ spack solve-benchmark list
 compilers     solves with 1 to 8 compilers offered for reuse
 propagation   variant propagation
 radiuss       RADIUSS packages, one solve each
+reuse         solves with 0 to 1900 specs of the E4S stack offered for reuse
 ```
 
 To run a suite, and record its samples in a result file:
@@ -88,6 +89,7 @@ suites/radiuss/
   suite.py         defines SUITE
   config/          configuration scope of the suite
   compilers/       spack.yaml and spack.lock of the compilers offered for reuse
+  reuse/           optional, spack.yaml and spack.lock of the specs a benchmark can reuse
 ```
 
 `suite.py` creates the suite and adds benchmarks to it:
@@ -99,35 +101,43 @@ SUITE = Suite(description="RADIUSS packages, one solve each", platforms=["linux"
 SUITE.add(name="mfem", spec="mfem", timeout=120, invariants=[satisfies("mfem ^hypre")])
 ```
 
-A series is a loop adding benchmarks with the same name and different parameters. `params` are
-recorded in each sample and appended to the name of the benchmark. The `compilers` parameter
-offers only the first k compilers of the lockfile:
+A series is a loop adding benchmarks with the same name and different parameters. Parameters
+are recorded in each sample and appended to the name of the benchmark. `compilers=k` offers only
+the first k compilers of the lockfile, and `reuse=k` offers the first k reusable specs of the
+reuse lockfile, dependencies first, so that the specs offered include their dependencies. Other
+parameters go in `params`:
 
 ```python
 for k in (1, 2, 4, 8):
-    SUITE.add(name="mfem", spec="mfem", params={"compilers": k}, invariants=[no_duplicates()])
+    SUITE.add(name="mfem", spec="mfem", compilers=k, invariants=[no_duplicates()])
 ```
 
-`satisfies(constraint)` requires every concrete root to satisfy a constraint, and
+`satisfies(constraint)` requires every concrete root to satisfy a constraint,
 `no_duplicates(allow=[...])` requires each package to appear at most once among the link and run
-dependencies of a root.
+dependencies of a root, and `reused(constraint)` requires every root to be reused when a spec
+offered from the reuse lockfile satisfies the constraint. An invariant is a function taking a
+`Solved` tuple, whose `roots` are the concrete roots and whose `reuse_set` holds the specs offered
+from the reuse lockfile, and returning an error message or None.
 
 `config/` and `compilers/` can be symlinks to those of another suite, as in `propagation`, which
 shares both with `radiuss`.
 
-The compiler lockfile is concretized from `compilers/spack.yaml` with the configuration scope of
-the suite. Its roots must not be externals, since the suite scope does not declare them. The specs
-in it remain reusable when the builtin checkout moves, so it only needs regenerating to change the
-compilers. Regenerate it from the suite directory, replacing
-`<checkout>` with a git checkout of `spack-packages`:
+`regenerate` concretizes the lockfiles of a suite again, with the configuration of the suite and
+the recipes of the builtin checkout (or of `--builtin PATH`):
 
 ```console
-$ SPACK_DISABLE_LOCAL_CONFIG=1 spack -C config -c "repos:builtin:destination:<checkout>" \
-    -e compilers concretize -f
+$ spack solve-benchmark regenerate reuse
+==> Concretizing the lockfiles of suite reuse with builtin@14d4cfe7a8195d714b09d67dd2a104c4cd2ea867...
+==> wrote compilers/spack.lock, 2 roots, 38 specs
+==> wrote reuse/spack.lock, 279 roots, 1975 specs
 ```
 
-This still reads the site scope of the Spack instance, so use an instance without site
-configuration.
+The reuse environment is concretized with the compilers of the new compiler lockfile offered for
+reuse. Compilers on the host are never detected, so the compiler environment has to declare the
+compiler that builds the others as an external. Its roots must not be externals, since the suite
+scope does not declare them. The lockfiles are written only if every environment concretizes,
+through the symlinks of the suite if there are any. The specs in them remain reusable when the
+builtin checkout moves, so they only need regenerating to change their content.
 
 ## Tests
 
