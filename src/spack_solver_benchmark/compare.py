@@ -10,7 +10,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import wilcoxon
 
-from .results import OK, PHASES, ResultsError, read
+from .results import OK, PHASES, ResultsError, format_name, read
 
 TIMING_COLS = [*PHASES, "total"]
 ALPHA = 0.05
@@ -39,8 +39,9 @@ def timings(samples: Samples) -> pd.DataFrame:
 
 
 def series(samples: Samples) -> Dict[Tuple[str, str], Dict[str, Any]]:
-    """Series whose benchmarks differ in exactly one parameter, keyed by series and parameter
-    name, with the parameter value of each benchmark.
+    """Benchmarks to plot against a numeric parameter, keyed by title and parameter name, with
+    the parameter value of each benchmark. Benchmarks of a series that differ only in that
+    parameter share a title, made of the series and the other parameters that vary in it.
     """
     members: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for s in samples:
@@ -48,10 +49,23 @@ def series(samples: Samples) -> Dict[Tuple[str, str], Dict[str, Any]]:
     result: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for name, params in members.items():
         keys = set().union(*params.values())
-        varying = [k for k in keys if len({repr(p.get(k)) for p in params.values()}) > 1]
-        if len(varying) == 1 and all(varying[0] in p for p in params.values()):
-            result[(name, varying[0])] = {b: p[varying[0]] for b, p in params.items()}
+        varying = sorted(k for k in keys if len({repr(p.get(k)) for p in params.values()}) > 1)
+        for x in varying:
+            if not all(_is_number(p.get(x)) for p in params.values()):
+                continue
+            others = [k for k in varying if k != x]
+            lines: Dict[str, Dict[str, Any]] = {}
+            for benchmark, p in params.items():
+                title = format_name(name, {k: p.get(k) for k in others})
+                lines.setdefault(title, {})[benchmark] = p[x]
+            result.update(
+                ((title, x), values) for title, values in lines.items() if len(values) > 1
+            )
     return result
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
 
 
 def _statuses(samples: Samples) -> Dict[str, Set[str]]:

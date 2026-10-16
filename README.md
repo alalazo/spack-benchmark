@@ -14,6 +14,7 @@ Benchmarks are grouped in suites. To list the available suites:
 ```console
 $ spack solve-benchmark list
 compilers     solves with 1 to 8 compilers offered for reuse
+env-roots     RADIUSS packages solved as one environment, per solve kind
 propagation   variant propagation
 radiuss       RADIUSS packages, one solve each
 reuse         solves with 0 to 1900 specs of the E4S stack offered for reuse
@@ -25,14 +26,15 @@ To run a suite, and record its samples in a result file:
 $ spack solve-benchmark run radiuss --repetitions 3 --nprocess 4 -o radiuss.json
 ==> Warming up suite radiuss...
 ==> suite radiuss: builtin@14d4cfe7a8195d714b09d67dd2a104c4cd2ea867, linux-ubuntu24.04-alderlake, 2 compilers from lockfile
-   15.7s  [  1%]  ok                ascent
-   14.2s  [  2%]  ok                mfem
+   15.7s  [  1%]  ok                ascent [kind=together, roots=1]
+   14.2s  [  2%]  ok                mfem [kind=together, roots=1]
    ...
 ```
 
 `--filter PATTERN` runs only the benchmarks whose name matches a regular expression, e.g.
-`--filter mfem`. The name of a benchmark includes its parameters, e.g. `mfem [compilers=4]` in
-the `compilers` suite, so `--filter 'compilers=(1|8)'` selects by parameter.
+`--filter mfem`. The name of a benchmark includes its parameters, e.g.
+`mfem [kind=together, roots=1, compilers=4]` in the `compilers` suite, so
+`--filter 'compilers=(1|8)'` selects by parameter.
 
 Recipes are read from the checkout of `spack-packages` that Spack uses for its builtin repository
 (see `spack repo list`). `--builtin PATH` reads them from another git checkout of
@@ -66,7 +68,8 @@ A result file has one JSON record per line. The first record holds the metadata 
 suite, the builtin commit and whether the checkout had uncommitted changes, the host arch, the
 configuration scopes, the compilers in the lockfile and the Spack commit. Each following record is
 a sample, appended as soon as it completes, with its benchmark, series and parameters, its status,
-the time spent in each phase of the solve, and the hashes of the concrete roots.
+the time spent in each phase of each solve, and the hashes of the concrete roots. A sample has
+one solve per round for `when_possible`, and one per root for `separately`.
 
 ## Comparing two runs
 
@@ -77,8 +80,9 @@ $ spack solve-benchmark compare before.json after.json -o plot.png
 `compare` refuses two files whose suite, builtin commit or arch differ, and files run on a builtin
 checkout with uncommitted changes. It lists the benchmarks whose statuses changed and those whose
 solution changed, then runs a statistical test on the timings of the `ok` samples and generates a
-plot. Series whose benchmarks differ in exactly one parameter get a panel each in the plot, with
-the median time of each phase against that parameter. It exits with status 1 if any solution changed.
+plot. Benchmarks of a series that differ only in one numeric parameter get a panel in the plot,
+with the median time of each phase against that parameter: the `env-roots` suite has one panel
+per kind, with time against the number of roots. It exits with status 1 if any solution changed.
 
 ## Writing a suite
 
@@ -98,8 +102,19 @@ suites/radiuss/
 from spack_solver_benchmark.suite import Suite, no_duplicates, satisfies
 
 SUITE = Suite(description="RADIUSS packages, one solve each", platforms=["linux"])
-SUITE.add(name="mfem", spec="mfem", timeout=120, invariants=[satisfies("mfem ^hypre")])
+SUITE.add(
+    name="mfem",
+    specs=["mfem"],
+    kind="together",
+    timeout=120,
+    invariants=[satisfies("mfem ^hypre")],
+)
 ```
+
+The specs of a benchmark are solved as the roots of an environment, as `kind` prescribes:
+`together` solves them all at once, as `unify: true` does, `when_possible` in rounds, as
+`unify: when_possible` does, and `separately` one at a time, as `unify: false` does, but without
+running solves in parallel. The kind and the number of roots are parameters of every benchmark.
 
 A series is a loop adding benchmarks with the same name and different parameters. Parameters
 are recorded in each sample and appended to the name of the benchmark. `compilers=k` offers only
@@ -109,7 +124,9 @@ parameters go in `params`:
 
 ```python
 for k in (1, 2, 4, 8):
-    SUITE.add(name="mfem", spec="mfem", compilers=k, invariants=[no_duplicates()])
+    SUITE.add(
+        name="mfem", specs=["mfem"], kind="together", compilers=k, invariants=[no_duplicates()]
+    )
 ```
 
 `satisfies(constraint)` requires every concrete root to satisfy a constraint,

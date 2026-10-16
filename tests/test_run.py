@@ -20,13 +20,21 @@ from spack_solver_benchmark.results import read
 SUITE_PY = """
 from spack_solver_benchmark.suite import Suite, satisfies
 SUITE = Suite(description="statuses", platforms=["linux"])
-SUITE.add(name="ok", spec="libpng", invariants=[satisfies("libpng %c=gcc@14.4.0")])
-SUITE.add(name="timeout", spec="zlib-ng", timeout=0.1)
-SUITE.add(name="wrong", spec="zlib-ng", invariants=[satisfies("zlib-ng@:0.1")])
-SUITE.add(name="unsat", spec="zlib-ng@99999")
+SUITE.add(
+    name="ok",
+    specs=["libpng"],
+    kind="together",
+    invariants=[satisfies("libpng %c=gcc@14.4.0")],
+)
+SUITE.add(name="timeout", specs=["zlib-ng"], kind="together", timeout=0.1)
+SUITE.add(
+    name="wrong", specs=["zlib-ng"], kind="together", invariants=[satisfies("zlib-ng@:0.1")]
+)
+SUITE.add(name="unsat", specs=["zlib-ng@99999"], kind="together")
 SUITE.add(
     name="first",
-    spec="libpng",
+    specs=["libpng"],
+    kind="together",
     compilers=1,
     invariants=[satisfies("libpng %c=gcc@13.5.0")],
 )
@@ -71,24 +79,27 @@ def test_run_records_each_status(statuses_suite, tmp_path):
 
     by_name = {s["benchmark"]: s for s in samples}
     assert {name: s["status"] for name, s in by_name.items()} == {
-        "ok": "ok",
-        "timeout": "timeout",
-        "wrong": "invariant-failed",
-        "unsat": "error",
-        "first [compilers=1]": "ok",
+        "ok [kind=together, roots=1]": "ok",
+        "timeout [kind=together, roots=1]": "timeout",
+        "wrong [kind=together, roots=1]": "invariant-failed",
+        "unsat [kind=together, roots=1]": "error",
+        "first [kind=together, roots=1, compilers=1]": "ok",
     }
-    assert by_name["wrong"]["message"] == "zlib-ng does not satisfy 'zlib-ng@:0.1'"
-    assert by_name["first [compilers=1]"]["series"] == "first"
-    assert by_name["first [compilers=1]"]["params"] == {"compilers": 1}
-    assert len(by_name["ok"]["hashes"]) == 1
-    assert by_name["ok"]["timers"][0]["total"] > 0
+    wrong = by_name["wrong [kind=together, roots=1]"]
+    assert wrong["message"] == "zlib-ng does not satisfy 'zlib-ng@:0.1'"
+    first = by_name["first [kind=together, roots=1, compilers=1]"]
+    assert first["series"] == "first"
+    assert first["params"] == {"kind": "together", "roots": 1, "compilers": 1}
+    ok = by_name["ok [kind=together, roots=1]"]
+    assert len(ok["hashes"]) == 1
+    assert ok["timers"][0]["total"] > 0
 
 
 def test_run_filter(statuses_suite, tmp_path):
     output = str(tmp_path / "a.json")
-    solve_benchmark("run", statuses_suite, "--filter", "^ok$", "-r", "2", "-o", output)
+    solve_benchmark("run", statuses_suite, "--filter", "^ok ", "-r", "2", "-o", output)
     _, samples = read(output)
-    assert [s["benchmark"] for s in samples] == ["ok", "ok"]
+    assert [s["benchmark"] for s in samples] == ["ok [kind=together, roots=1]"] * 2
     assert len({tuple(s["hashes"]) for s in samples}) == 1
 
 
@@ -111,10 +122,15 @@ def test_run_refuses_builtin_that_is_not_a_checkout(statuses_suite, tmp_path):
 
 def test_run_refuses_more_compilers_than_the_lockfile_has(statuses_suite, tmp_path):
     suite_py = tmp_path / "suites" / statuses_suite / "suite.py"
-    suite_py.write_text(SUITE_PY + 'SUITE.add(name="many", spec="zlib-ng", compilers=3)\n')
+    suite_py.write_text(
+        SUITE_PY + 'SUITE.add(name="many", specs=["zlib-ng"], kind="together", compilers=3)\n'
+    )
     output = tmp_path / "a.json"
     solve_benchmark("run", statuses_suite, "-o", str(output), fail_on_error=False)
-    message = "benchmark 'many [compilers=3]' takes 3 compilers, the lockfile of statuses has 2"
+    message = (
+        "benchmark 'many [kind=together, roots=1, compilers=3]' takes 3 compilers, the lockfile "
+        "of statuses has 2"
+    )
     assert message in str(solve_benchmark.error)
     assert not output.exists()
 
@@ -128,30 +144,36 @@ def test_run_offers_the_first_k_reusable_specs_of_the_reuse_lockfile(statuses_su
     shutil.copytree(suite_dir / "compilers", suite_dir / "reuse")
     (suite_dir / "suite.py").write_text(
         SUITE_PY.replace("import Suite,", "import Suite, reused,")
-        + 'SUITE.add(name="reused", spec="zlib-ng", reuse=36, invariants=[reused("zlib-ng")])\n'
+        + 'SUITE.add(name="reused", specs=["zlib-ng"], kind="together", reuse=36,'
+        + ' invariants=[reused("zlib-ng")])\n'
     )
     output = str(tmp_path / "a.json")
     solve_benchmark("run", statuses_suite, "--filter", "reused", "-o", output)
     metadata, samples = read(output)
     assert metadata["reuse_set"] == 36
-    assert [(s["benchmark"], s["status"]) for s in samples] == [("reused [reuse=36]", "ok")]
+    assert [(s["benchmark"], s["status"]) for s in samples] == [
+        ("reused [kind=together, roots=1, reuse=36]", "ok")
+    ]
 
 
 def test_run_refuses_more_specs_than_the_reuse_lockfile_has(statuses_suite, tmp_path):
     suite_dir = tmp_path / "suites" / statuses_suite
     (suite_dir / "suite.py").write_text(
-        SUITE_PY + 'SUITE.add(name="many", spec="zlib-ng", reuse=37)\n'
+        SUITE_PY + 'SUITE.add(name="many", specs=["zlib-ng"], kind="together", reuse=37)\n'
     )
     output = tmp_path / "a.json"
     solve_benchmark("run", statuses_suite, "-o", str(output), fail_on_error=False)
-    message = "benchmark 'many [reuse=37]' takes specs for reuse, statuses has no reuse lockfile"
+    message = (
+        "benchmark 'many [kind=together, roots=1, reuse=37]' takes specs for reuse, statuses has "
+        "no reuse lockfile"
+    )
     assert message in str(solve_benchmark.error)
 
     shutil.copytree(suite_dir / "compilers", suite_dir / "reuse")
     solve_benchmark("run", statuses_suite, "-o", str(output), fail_on_error=False)
     message = (
-        "benchmark 'many [reuse=37]' takes 37 specs for reuse, the reuse lockfile of statuses "
-        "has 36 reusable specs"
+        "benchmark 'many [kind=together, roots=1, reuse=37]' takes 37 specs for reuse, the reuse "
+        "lockfile of statuses has 36 reusable specs"
     )
     assert message in str(solve_benchmark.error)
     assert not output.exists()
@@ -197,3 +219,25 @@ def test_regenerate_writes_no_lockfile_if_one_fails(statuses_suite, tmp_path):
     assert "no-such-package" in str(solve_benchmark.error)
     assert not (suite_dir / "compilers" / "spack.lock").exists()
     assert not (suite_dir / "reuse" / "spack.lock").exists()
+
+
+KINDS_PY = """
+from spack_solver_benchmark.suite import Suite
+SUITE = Suite(description="kinds", platforms=["linux"])
+SUITE.add(name="together", specs=["lz4", "zlib-ng"], kind="together")
+SUITE.add(name="separately", specs=["lz4", "zlib-ng"], kind="separately")
+SUITE.add(name="when_possible", specs=["lz4@1.10", "lz4@1.9.4"], kind="when_possible")
+"""
+
+
+def test_run_records_one_timer_per_solve_of_each_kind(statuses_suite, tmp_path):
+    """The two versions of lz4 cannot be unified, so when_possible solves them in two rounds."""
+    (tmp_path / "suites" / statuses_suite / "suite.py").write_text(KINDS_PY)
+    output = str(tmp_path / "a.json")
+    solve_benchmark("run", statuses_suite, "-n", "3", "-o", output)
+    _, samples = read(output)
+    assert {s["series"]: (len(s["timers"]), len(s["hashes"])) for s in samples} == {
+        "together": (1, 2),
+        "separately": (2, 2),
+        "when_possible": (2, 2),
+    }

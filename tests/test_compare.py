@@ -103,3 +103,23 @@ def test_series(tmp_path):
     b = write(tmp_path / "b.json", [compilers(k, 2.0 * k) for k in (1, 2, 4)])
     assert compare(a, b, plot=str(tmp_path / "plot.png")) == 0
     assert (tmp_path / "plot.png").exists()
+
+
+def test_series_per_value_of_the_other_parameters():
+    samples = []
+    for kind in ("together", "when_possible"):
+        for k in (4, 8):
+            params = {"kind": kind, "roots": k}
+            samples.append(
+                ok(f"env [kind={kind}, roots={k}]", 1.0, ["e"], series="env", params=params)
+            )
+    assert series(samples) == {
+        ("env [kind=together]", "roots"): {
+            "env [kind=together, roots=4]": 4,
+            "env [kind=together, roots=8]": 8,
+        },
+        ("env [kind=when_possible]", "roots"): {
+            "env [kind=when_possible, roots=4]": 4,
+            "env [kind=when_possible, roots=8]": 8,
+        },
+    }

@@ -23,6 +23,9 @@ import types
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
 
 import spack.spec
+from spack.concretize_ui import SolveKind
+
+from .results import format_name
 
 #: Directory containing the suites shipped with the extension
 SUITES_DIR = os.path.join(os.path.dirname(__file__), "suites")
@@ -102,8 +105,8 @@ class Benchmark(NamedTuple):
     series: str
     #: Values that distinguish the benchmarks of a series, recorded in every sample
     params: Dict[str, Any]
-    #: Spec solved by the benchmark
-    spec: str
+    #: Root specs solved by the benchmark
+    specs: List[str]
     #: Maximum wall time of a sample, in seconds
     timeout: float
     #: Invariants checked on the concrete roots of every sample
@@ -112,9 +115,12 @@ class Benchmark(NamedTuple):
     @property
     def name(self) -> str:
         """Unique name of the benchmark within its suite, made of its series and parameters."""
-        if not self.params:
-            return self.series
-        return f"{self.series} [{', '.join(f'{k}={v}' for k, v in self.params.items())}]"
+        return format_name(self.series, self.params)
+
+    @property
+    def kind(self) -> SolveKind:
+        """How the roots are distributed over solves."""
+        return SolveKind(self.params["kind"])
 
     @property
     def compilers(self) -> Optional[int]:
@@ -142,7 +148,8 @@ class Suite:
         self,
         *,
         name: str,
-        spec: str,
+        specs: Sequence[str],
+        kind: str,
         params: Optional[Dict[str, Any]] = None,
         compilers: Optional[int] = None,
         reuse: Optional[int] = None,
@@ -152,14 +159,24 @@ class Suite:
         """Add a benchmark to the suite. ``name`` is the name of its series, ``params`` tell
         apart the benchmarks of a series.
 
-        ``compilers`` is the number of compilers from the compiler lockfile offered for reuse,
-        all of them if None. ``reuse`` is the number of specs from the reuse lockfile offered for
-        reuse, none if None. Both are added to the parameters of the benchmark.
+        ``specs`` are solved as the roots of an environment, distributed over solves as ``kind``
+        prescribes: ``together``, ``when_possible`` or ``separately``. ``compilers`` is the number
+        of compilers from the compiler lockfile offered for reuse, all of them if None. ``reuse``
+        is the number of specs from the reuse lockfile offered for reuse, none if None. The kind,
+        the number of roots, and ``compilers`` and ``reuse`` when set, are added to the
+        parameters of the benchmark.
         """
-        params = dict(params or {})
-        for key, value in (("compilers", compilers), ("reuse", reuse)):
+        if isinstance(specs, str) or not specs:
+            raise ValueError(f"'specs' must be a non-empty list of specs, not {specs!r}")
+        kinds = [k.value for k in SolveKind]
+        if kind not in kinds:
+            raise ValueError(f"'kind' must be one of {', '.join(kinds)}, not {kind!r}")
+        params = params or {}
+        for key in ("kind", "roots", "compilers", "reuse"):
             if key in params:
-                raise ValueError(f"set '{key}' with the keyword argument of Suite.add")
+                raise ValueError(f"'{key}' is set by Suite.add, not in params")
+        params = {"kind": kind, "roots": len(specs), **params}
+        for key, value in (("compilers", compilers), ("reuse", reuse)):
             if value is None:
                 continue
             if not isinstance(value, int) or value < 0:
@@ -168,7 +185,7 @@ class Suite:
         benchmark = Benchmark(
             series=name,
             params=params,
-            spec=spec,
+            specs=list(specs),
             timeout=timeout,
             invariants=list(invariants),
         )

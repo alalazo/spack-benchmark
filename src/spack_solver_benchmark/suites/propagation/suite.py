@@ -19,9 +19,13 @@ PROPAGATED = ["++shared", "++fortran", "~~cuda", "~~rocm", "~~openmp", "~~ipo"]
 
 SUITE = Suite(description="variant propagation", platforms=["linux"])
 for spec in SPECS:
-    SUITE.add(name=spec, spec=spec, invariants=[satisfies(spec)])
+    SUITE.add(name=spec, specs=[spec], kind="together", invariants=[satisfies(spec)])
 for k in (0, 1, 2, 4, 6):
     spec = "trilinos+mpi" + "".join(PROPAGATED[:k])
     SUITE.add(
-        name="trilinos+mpi", spec=spec, params={"propagated": k}, invariants=[satisfies(spec)]
+        name="trilinos+mpi",
+        specs=[spec],
+        kind="together",
+        params={"propagated": k},
+        invariants=[satisfies(spec)],
     )

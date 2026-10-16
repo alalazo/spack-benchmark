@@ -10,7 +10,8 @@ for spec in SPECS:
     for k in (1, 2, 4, 8):
         SUITE.add(
             name=spec,
-            spec=spec,
+            specs=[spec],
+            kind="together",
             compilers=k,
             # Nodes reused from the DAG of a compiler link to the runtime of the compiler that
             # built them

@@ -12,4 +12,10 @@ SUITE = Suite(
 for spec in SPECS:
     # The reuse lockfile has 1973 reusable specs
     for k in (0, 250, 500, 1000, 1900):
-        SUITE.add(name=spec, spec=spec, reuse=k, invariants=[satisfies(spec), reused(spec)])
+        SUITE.add(
+            name=spec,
+            specs=[spec],
+            kind="together",
+            reuse=k,
+            invariants=[satisfies(spec), reused(spec)],
+        )

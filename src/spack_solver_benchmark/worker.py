@@ -18,6 +18,8 @@ from typing import Any, Dict, List, NamedTuple, Tuple
 import spack.solver.asp as asp
 import spack.spec
 import spack.traverse
+import spack.util.timer
+from spack.concretize_ui import SolveKind
 
 from . import isolation
 from .results import PHASES
@@ -52,6 +54,35 @@ class SampleRequest(NamedTuple):
     benchmark: str
 
 
+class _TimedDriver:
+    """Stands in for the driver of a ``Solver``, and stores the timer of each of its solves."""
+
+    def __init__(self, driver: asp.PyclingoDriver) -> None:
+        self.driver = driver
+        self.timers: List[spack.util.timer.Timer] = []
+
+    def solve(self, *args, **kwargs):
+        result, timer, stats = self.driver.solve(*args, **kwargs)
+        self.timers.append(timer)
+        return result, timer, stats
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.driver, name)
+
+
+def _concretize(
+    solver: asp.Solver, kind: SolveKind, specs: List[spack.spec.Spec]
+) -> List[spack.spec.Spec]:
+    """Concrete roots of the specs, solved with the methods of ``Solver`` that Spack uses for
+    each kind.
+    """
+    if kind == SolveKind.WHEN_POSSIBLE:
+        return [root for result in solver.solve_in_rounds(specs) for root in result.specs]
+    if kind == SolveKind.SEPARATELY:
+        return [root for spec in specs for root in solver.solve([spec]).specs]
+    return solver.solve(specs).specs
+
+
 def solve(request: SampleRequest) -> Dict[str, Any]:
     """Solve a benchmark once, and check its invariants."""
     suite = load_suite(request.suite)
@@ -63,13 +94,15 @@ def solve(request: SampleRequest) -> Dict[str, Any]:
         reuse_set = isolation.lockfile_reuse_set(context, request.run_dir)[: benchmark.reuse]
     offered = [*spack.traverse.traverse_nodes(compilers), *reuse_set]
     solver = asp.Solver(context=context, specs_factory=isolation.reuse_factory(offered))
-    result, timer, _ = solver.solve_with_stats([spack.spec.Spec(benchmark.spec)])
-    solved = Solved(roots=result.specs, reuse_set=reuse_set)
-    timers = {phase: timer.duration(phase) for phase in PHASES}
-    timers["total"] = timer.duration()
+    driver = solver.driver = _TimedDriver(solver.driver)
+    roots = _concretize(solver, benchmark.kind, [spack.spec.Spec(s) for s in benchmark.specs])
+    solved = Solved(roots=roots, reuse_set=reuse_set)
     return {
-        "timers": [timers],
-        "hashes": [root.dag_hash() for root in solved.roots],
+        "timers": [
+            {**{phase: t.duration(phase) for phase in PHASES}, "total": t.duration()}
+            for t in driver.timers
+        ],
+        "hashes": [root.dag_hash() for root in roots],
         "failures": [msg for check in benchmark.invariants if (msg := check(solved))],
     }
 

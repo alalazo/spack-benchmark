@@ -24,6 +24,11 @@ class ResultsError(Exception):
     pass
 
 
+def format_name(series: str, params: Dict[str, Any]) -> str:
+    """Name of a benchmark, or of a group of benchmarks, made of a series and parameters."""
+    return f"{series} [{', '.join(f'{k}={v}' for k, v in params.items())}]" if params else series
+
+
 def sample_record(
     *,
     benchmark: str,
