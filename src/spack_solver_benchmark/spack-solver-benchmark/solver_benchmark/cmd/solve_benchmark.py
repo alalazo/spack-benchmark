@@ -5,7 +5,8 @@ import argparse
 import os
 import random
 import tempfile
-from typing import Any, Dict, Tuple
+import warnings
+from typing import Any, Dict, List, Tuple
 
 import spack
 import spack.config
@@ -18,6 +19,7 @@ from spack.util import tty
 # cannot import.
 from spack_solver_benchmark import isolation, runner, worker
 from spack_solver_benchmark.compare import compare as compare_files
+from spack_solver_benchmark.compare import ties
 from spack_solver_benchmark.report import report as report_file
 from spack_solver_benchmark.results import (
     ERROR,
@@ -28,6 +30,7 @@ from spack_solver_benchmark.results import (
     ResultWriter,
     builtin_ref,
     sample_record,
+    tool_versions,
 )
 from spack_solver_benchmark.suite import Benchmark, SuiteError, find_suite, suite_names
 
@@ -79,6 +82,12 @@ def setup_parser(subparser: argparse.ArgumentParser):
         "--profile",
         help="add one profiled sample per benchmark, left out of timing statistics",
         action="store_true",
+    )
+    run_parser.add_argument(
+        "--seed",
+        type=int,
+        help="shuffle the problem of every sample with this seed, e.g. one recorded in a sample "
+        "(default: a random seed per sample)",
     )
 
     regenerate_parser = sp.add_parser("regenerate", help=regenerate.__doc__)
@@ -144,8 +153,15 @@ def _failure(outcome: runner.Outcome) -> Tuple[str, str]:
 
 
 def _record(outcome: runner.Outcome) -> Dict[str, Any]:
-    benchmark: Benchmark = outcome.key
-    labels = {"benchmark": benchmark.name, "series": benchmark.series, "params": benchmark.params}
+    benchmark: Benchmark
+    request: worker.SampleRequest
+    benchmark, request = outcome.key
+    labels = {
+        "benchmark": benchmark.name,
+        "series": benchmark.series,
+        "params": benchmark.params,
+        "seed": request.seed,
+    }
     if outcome.status != "done":
         status, message = _failure(outcome)
         return sample_record(**labels, status=status, message=message)
@@ -158,6 +174,19 @@ def _record(outcome: runner.Outcome) -> Dict[str, Any]:
         statistics=outcome.value["statistics"],
         hashes=outcome.value["hashes"],
         profile=outcome.value["profile"],
+        peak_rss=outcome.value["peak_rss"],
+    )
+
+
+def _print_sample(record: Dict[str, Any], seconds: float, progress: float) -> None:
+    rss = f"{record['peak_rss'] / 1e9:.1f} GB" if record["peak_rss"] else ""
+    message = record["message"].splitlines()[0] if record["message"] else ""
+    print(
+        f"{seconds:7.1f}s  [{progress:3.0f}%]  {rss:>7}  {record['status']:<16}  "
+        f"{record['benchmark']} (seed {record['seed']}"
+        + (", profiled)" if record["profile"] else ")")
+        + (f": {message}" if message else ""),
+        flush=True,
     )
 
 
@@ -180,10 +209,6 @@ def run(args):
         )
 
     builtin = _builtin(args)
-
-    # Solver performance depends on the order of facts. Shuffling them in each sample makes the
-    # median a more reliable measure.
-    os.environ["SPACK_SOLVER_RANDOMIZATION"] = "1"
 
     with tempfile.TemporaryDirectory(prefix="spack-benchmark-") as run_dir:
         tty.info(f"Warming up suite {suite.name}...")
@@ -212,17 +237,14 @@ def run(args):
             f"suite {suite.name}: {ref}, {inputs['arch']}, {compilers} compilers from "
             f"lockfile{reuse}"
         )
+        tty.msg(tool_versions(inputs))
 
-        tasks = [
-            runner.Task(
-                b,
-                worker.solve,
-                worker.SampleRequest(suite.path, run_dir, builtin, b.name, profile),
-                b.timeout,
-            )
-            for b in benchmarks
-            for profile in [False] * args.repetitions + ([True] if args.profile else [])
-        ]
+        tasks = []
+        for b in benchmarks:
+            for profile in [False] * args.repetitions + ([True] if args.profile else []):
+                seed = random.randrange(2**32) if args.seed is None else args.seed
+                request = worker.SampleRequest(suite.path, run_dir, builtin, b.name, seed, profile)
+                tasks.append(runner.Task((b, request), worker.solve, request, b.timeout))
         if not args.no_shuffle:
             random.shuffle(tasks)
 
@@ -234,22 +256,21 @@ def run(args):
             "filter": args.filter,
             **inputs,
         }
-        not_ok = 0
+        records: List[Dict[str, Any]] = []
         with ResultWriter(args.output, metadata) as results:
             outcomes = runner.run(tasks, nprocess=args.nprocess, preload=PRELOAD)
             for done, outcome in enumerate(outcomes, start=1):
                 record = _record(outcome)
                 results.append(record)
                 seconds = sum(t["total"] for t in record["timers"]) or outcome.elapsed
-                message = record["message"].splitlines()[0] if record["message"] else ""
-                print(
-                    f"{seconds:7.1f}s  [{100 * done / len(tasks):3.0f}%]  "
-                    f"{record['status']:<16}  {record['benchmark']}"
-                    + (" (profiled)" if record["profile"] else "")
-                    + (f": {message}" if message else ""),
-                    flush=True,
-                )
-                not_ok += record["status"] != OK
+                _print_sample(record, seconds, 100 * done / len(tasks))
+                records.append(record)
+
+    for name, count in ties(records).items():
+        warnings.warn(
+            f"{name} has {count} different root hashes across samples (ties between optimal "
+            "solutions)"
+        )
 
     state = (inputs["builtin"], inputs["builtin_dirty"])
     if isolation.checkout_state(inputs["builtin_repo"]) != state:
@@ -257,6 +278,7 @@ def run(args):
             f"{inputs['builtin_repo']} changed during the run, so the samples in {args.output} "
             "may have solved different problems"
         )
+    not_ok = sum(r["status"] != OK for r in records)
     if not_ok:
         tty.msg(f"{not_ok} samples not ok")
         return 1

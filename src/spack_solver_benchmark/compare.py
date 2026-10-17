@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 """Comparison of two result files of ``spack solve-benchmark run``."""
 
+import warnings
 from typing import Any, Dict, List, Set, Tuple
 
 import matplotlib.pyplot as plt
@@ -10,7 +11,7 @@ import numpy as np
 import pandas as pd
 from scipy.stats import wilcoxon
 
-from .results import OK, ResultsError, format_name, read
+from .results import OK, TOOLS, ResultsError, format_name, read, tool_versions
 
 #: Phases timed by the solver driver that ``compare`` tests and plots
 PHASES = ("setup", "load", "ground", "solve")
@@ -142,6 +143,17 @@ def compare(before_path: str, after_path: str, *, plot: str, share_y: bool = Tru
         if metadata.get("builtin_dirty"):
             raise ResultsError(f"{path} was run on a builtin checkout with uncommitted changes")
     check_comparable(before_meta, after_meta)
+
+    print("## Tool versions\n")
+    _print_items(
+        [
+            f"`{before_path}`: {tool_versions(before_meta)}",
+            f"`{after_path}`: {tool_versions(after_meta)}",
+        ]
+    )
+    for key, label in TOOLS:
+        if before_meta[key] != after_meta[key]:
+            warnings.warn(f"{label} version differs: {before_meta[key]} vs {after_meta[key]}")
 
     print("## Status changes\n")
     _print_items(status_changes(before_samples, after_samples))

@@ -5,7 +5,13 @@ from spack_solver_benchmark.profiling import to_json
 from spack_solver_benchmark.report import report
 from spack_solver_benchmark.results import OK, TIMEOUT, ResultWriter, sample_record
 
-METADATA = {"suite": "compilers", "builtin": "aaaa", "arch": "linux-ubuntu24.04-alderlake"}
+METADATA = {
+    "suite": "compilers",
+    "builtin": "aaaa",
+    "arch": "linux-ubuntu24.04-alderlake",
+    "clingo": "5.8.0",
+    "python": "3.14.0",
+}
 
 STATISTICS = {
     "atoms": 100,
@@ -26,6 +32,7 @@ def sample(k, total, *, hashes=("x",)):
         benchmark=f"mfem [compilers={k}]",
         series="mfem",
         params={"compilers": k},
+        seed=0,
         status=OK,
         timers=[timers],
         statistics=[{name: value * k for name, value in STATISTICS.items()}],
@@ -48,12 +55,16 @@ def test_report(tmp_path, capsys):
     samples.append(sample(2, 40.0, hashes=("y",)))
     samples.append(
         sample_record(
-            benchmark="mfem [compilers=8]", series="mfem", params={"compilers": 8}, status=TIMEOUT
+            benchmark="mfem [compilers=8]",
+            series="mfem",
+            params={"compilers": 8},
+            seed=0,
+            status=TIMEOUT,
         )
     )
     report(write(tmp_path / "a.json", samples))
     out = capsys.readouterr().out
-    assert "8 samples, 1 not ok" in out
+    assert "clingo 5.8.0, Python 3.14.0. 8 samples, 1 not ok" in out
 
     assert (
         "| benchmark           |   samples |   total [s] |   setup |   ground |   solve |" in out

@@ -15,7 +15,7 @@ from tabulate import tabulate
 
 from . import profiling
 from .compare import Samples, is_number, sample_sums, series, ties
-from .results import OK, builtin_ref, read
+from .results import OK, builtin_ref, read, tool_versions
 
 #: Number of functions in the profile table
 TOP = 20
@@ -42,7 +42,7 @@ def report(path: str, *, filter: Optional[str] = None, focus: Optional[str] = No
     ref = builtin_ref(metadata.get("builtin"), metadata.get("builtin_dirty"))
     print(
         f"Suite `{metadata.get('suite')}`, {ref}, {metadata.get('arch')}, "
-        f"Spack {metadata.get('spack')}. {len(samples)} samples, "
+        f"Spack {metadata.get('spack')}, {tool_versions(metadata)}. {len(samples)} samples, "
         f"{len(samples) - len(measured)} not ok, {len(profiled)} profiled.\n"
     )
 

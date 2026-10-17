@@ -54,7 +54,6 @@ def statuses_suite(tmp_path, monkeypatch):
     shutil.copytree(radiuss.path, suites / "statuses", ignore=shutil.ignore_patterns("*.py"))
     (suites / "statuses" / "suite.py").write_text(SUITE_PY)
     monkeypatch.setattr(spack_solver_benchmark.suite, "SUITES_DIR", str(suites))
-    monkeypatch.setenv("SPACK_SOLVER_RANDOMIZATION", "1")
     return "statuses"
 
 
@@ -276,3 +275,27 @@ def test_run_profile_matches_the_timers(statuses_suite, tmp_path):
     out = solve_benchmark("report", output)
     assert "| ok [kind=together, roots=1] |         1 |" in out
     assert "| _run_clingo (spack/solver/asp.py:" in out
+
+
+def test_run_records_the_seed_of_a_sample_and_reruns_it(statuses_suite, tmp_path):
+    """Rerun with its seed, a sample solves the same problem in the same order, so clingo makes
+    the same choices. Another seed gives another order, and other statistics.
+    """
+
+    def run(seed, name):
+        output = str(tmp_path / f"{name}.json")
+        out = solve_benchmark(
+            "run", statuses_suite, "--filter", "^ok ", "--seed", str(seed), "-o", output
+        )
+        metadata, (sample,) = read(output)
+        return out, metadata, sample
+
+    out, metadata, first = run(1, "first")
+    assert f"clingo {metadata['clingo']}, Python {metadata['python']}" in out
+    assert "ok [kind=together, roots=1] (seed 1)" in out
+    assert first["seed"] == 1 and first["peak_rss"] > 0
+
+    _, _, again = run(1, "again")
+    _, _, other = run(2, "other")
+    assert again["statistics"] == first["statistics"]
+    assert other["statistics"] != first["statistics"]

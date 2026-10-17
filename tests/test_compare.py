@@ -7,7 +7,13 @@ from spack_solver_benchmark.compare import compare, series
 from spack_solver_benchmark.profiling import to_json
 from spack_solver_benchmark.results import OK, TIMEOUT, ResultsError, ResultWriter, sample_record
 
-METADATA = {"suite": "radiuss", "builtin": "aaaa", "arch": "linux-ubuntu24.04-alderlake"}
+METADATA = {
+    "suite": "radiuss",
+    "builtin": "aaaa",
+    "arch": "linux-ubuntu24.04-alderlake",
+    "clingo": "5.8.0",
+    "python": "3.14.0",
+}
 
 
 def ok(benchmark, total, hashes, *, series=None, params=None):
@@ -16,6 +22,7 @@ def ok(benchmark, total, hashes, *, series=None, params=None):
         benchmark=benchmark,
         series=series or benchmark,
         params=params or {},
+        seed=0,
         status=OK,
         timers=[{**timers, "total": total}],
         hashes=hashes,
@@ -65,7 +72,7 @@ def test_hash_change_fails(tmp_path, capsys):
 def test_unchanged_hashes_pass_and_report_status_changes(tmp_path, capsys):
     before = [ok(name, 1.0, [name]) for name in ("mfem", "hypre", "raja")]
     after = [ok("mfem", 0.5, ["mfem"]), ok("hypre", 0.5, ["hypre"])]
-    after.append(sample_record(benchmark="raja", series="raja", params={}, status=TIMEOUT))
+    after.append(sample_record(benchmark="raja", series="raja", params={}, seed=0, status=TIMEOUT))
     a, b = write(tmp_path / "a.json", before), write(tmp_path / "b.json", after)
     assert compare(a, b, plot=str(tmp_path / "plot.png")) == 0
     out = capsys.readouterr().out
@@ -137,3 +144,14 @@ def test_profiled_samples_are_left_out_of_the_performance_comparison(tmp_path, c
     assert compare(a, b, plot=str(tmp_path / "plot.png")) == 0
     out = capsys.readouterr().out
     assert "| mfem        |            0.25 |           0.12 |     0.5 |              -50 |" in out
+
+
+def test_prints_tool_versions_and_warns_when_they_differ(tmp_path, capsys):
+    samples = [ok("mfem", 1.0, ["x"]), ok("hypre", 1.0, ["y"])]
+    a = write(tmp_path / "a.json", samples)
+    b = write(tmp_path / "b.json", samples, clingo="5.7.1")
+    with pytest.warns(UserWarning, match="clingo version differs: 5.8.0 vs 5.7.1"):
+        compare(a, b, plot=str(tmp_path / "plot.png"))
+    out = capsys.readouterr().out
+    assert f"* `{a}`: clingo 5.8.0, Python 3.14.0" in out
+    assert f"* `{b}`: clingo 5.7.1, Python 3.14.0" in out

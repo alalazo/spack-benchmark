@@ -26,10 +26,14 @@ To run a suite, and record its samples in a result file:
 $ spack solve-benchmark run radiuss --repetitions 3 --nprocess 4 -o radiuss.json
 ==> Warming up suite radiuss...
 ==> suite radiuss: builtin@14d4cfe7a8195d714b09d67dd2a104c4cd2ea867, linux-ubuntu24.04-alderlake, 2 compilers from lockfile
-   15.7s  [  1%]  ok                ascent [kind=together, roots=1]
-   14.2s  [  2%]  ok                mfem [kind=together, roots=1]
+==> clingo 5.5.0, Python 3.14.5
+   14.9s  [  1%]   2.0 GB  ok                ascent [kind=together, roots=1] (seed 2820513866)
+   13.9s  [  2%]   2.0 GB  ok                mfem [kind=together, roots=1] (seed 3231483282)
    ...
 ```
+
+Each line has the time of the sample, the peak resident memory of its process, its status and
+the seed of its shuffle (below).
 
 `--filter PATTERN` runs only the benchmarks whose name matches a regular expression, e.g.
 `--filter mfem`. The name of a benchmark includes its parameters, e.g.
@@ -43,7 +47,16 @@ Recipes are read from the checkout of `spack-packages` that Spack uses for its b
 Each sample runs in its own process. A sample is `ok`, `timeout` if it ran longer than the timeout
 of its benchmark, `invariant-failed` if its result does not satisfy an invariant of the
 benchmark, or `error` if the solve failed. The command exits with status 1 if any sample is not
-`ok`.
+`ok`. At the end, `run` warns about each benchmark whose `ok` samples have more than one solution:
+they are ties between optimal solutions.
+
+Each sample shuffles the facts of its problem, since the time clingo takes depends on their
+order. The seed of the shuffle is random and recorded in the sample. `--seed N` shuffles every
+sample with the seed `N`, so a slow sample can be rerun with the same order of facts:
+
+```console
+$ spack solve-benchmark run radiuss --filter '^mfem ' --seed 3231483282 -o again.json
+```
 
 ### What a run solves
 
@@ -66,12 +79,13 @@ checkout gets uncommitted changes.
 
 A result file has one JSON record per line. The first record holds the metadata of the run: the
 suite, the builtin commit and whether the checkout had uncommitted changes, the host arch, the
-configuration scopes, the compilers in the lockfile and the Spack commit. Each following record is
-a sample, appended as soon as it completes, with its benchmark, series and parameters, its status,
-the time spent in each phase of each solve, the clingo statistics of each solve (atoms, rules,
-bodies, vars, constraints, choices, conflicts and restarts), the hashes of the concrete roots,
-and its profile if it was profiled. A sample has one solve per round for `when_possible`, and one
-per root for `separately`.
+configuration scopes, the compilers in the lockfile, the Spack commit and the versions of clingo
+and Python. Each following record is a sample, appended as soon as it completes, with its
+benchmark, series and parameters, its seed, its status, the time spent in each phase of each
+solve, the clingo statistics of each solve (atoms, rules, bodies, vars, constraints, choices,
+conflicts and restarts), the hashes of the concrete roots, its profile if it was profiled, and
+the peak resident memory of its process in bytes. A sample has one solve per round for
+`when_possible`, and one per root for `separately`.
 
 ### Profiling
 
@@ -87,8 +101,9 @@ $ spack solve-benchmark compare before.json after.json -o plot.png
 ```
 
 `compare` refuses two files whose suite, builtin commit or arch differ, and files run on a builtin
-checkout with uncommitted changes. It lists the benchmarks whose statuses changed and those whose
-solution changed, then runs a statistical test on the timings of the `ok` samples and generates a
+checkout with uncommitted changes. It prints the versions of clingo and Python of each file, and
+warns if they differ. It lists the benchmarks whose statuses changed and those whose solution
+changed, then runs a statistical test on the timings of the `ok` samples and generates a
 plot. Benchmarks of a series that differ only in one numeric parameter get a panel in the plot,
 with the median time of each phase against that parameter: the `env-roots` suite has one panel
 per kind, with time against the number of roots. It exits with status 1 if any solution changed.
