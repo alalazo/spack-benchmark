@@ -27,9 +27,9 @@ $ spack solve-benchmark run radiuss --repetitions 3 --nprocess 4 -o radiuss.json
 ==> Warming up suite radiuss...
 ==> suite radiuss: builtin@14d4cfe7a8195d714b09d67dd2a104c4cd2ea867, linux-ubuntu24.04-alderlake, 2 compilers from lockfile
 ==> clingo 5.5.0, Python 3.14.5
-   14.9s  [  1%]   2.0 GB  ok                ascent [kind=together, roots=1] (seed 2820513866)
-   13.9s  [  2%]   2.0 GB  ok                mfem [kind=together, roots=1] (seed 3231483282)
-   ...
+==>    14.9s  [  1%]   2.0 GB  ok                ascent [kind=together, roots=1] (seed 2820513866)
+==>    13.9s  [  2%]   2.0 GB  ok                mfem [kind=together, roots=1] (seed 3231483282)
+...
 ```
 
 Each line has the time of the sample, the peak resident memory of its process, its status and

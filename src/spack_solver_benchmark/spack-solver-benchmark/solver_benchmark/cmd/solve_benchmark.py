@@ -12,7 +12,9 @@ import spack
 import spack.config
 import spack.error
 import spack.platforms
+from spack.spec import HASH_COLOR, VARIANT_COLOR
 from spack.util import tty
+from spack.util.tty.color import cescape, colorize
 
 # Functions run in worker processes live in the importable ``spack_solver_benchmark`` package,
 # since this module is loaded under a synthetic ``spack.extensions.*`` name that a fresh worker
@@ -43,6 +45,9 @@ WARMUP_TIMEOUT = 600.0
 
 #: Modules imported once by the forkserver, instead of by every worker
 PRELOAD = ["spack_solver_benchmark.worker"]
+
+#: Color of each sample status in the progress lines of ``run``
+STATUS_COLOR = {OK: "@g", TIMEOUT: "@y", ERROR: "@r", INVARIANT_FAILED: "@r"}
 
 
 def setup_parser(subparser: argparse.ArgumentParser):
@@ -180,14 +185,18 @@ def _record(outcome: runner.Outcome) -> Dict[str, Any]:
 
 def _print_sample(record: Dict[str, Any], seconds: float, progress: float) -> None:
     rss = f"{record['peak_rss'] / 1e9:.1f} GB" if record["peak_rss"] else ""
+    status = f"{record['status']:<16}"
+    # The name of a benchmark is its series followed by its parameters, see format_name
+    params = record["benchmark"][len(record["series"]) :]
+    name = f"{cescape(record['series'])}{VARIANT_COLOR}{{{cescape(params)}}}"
+    seed = f"seed {record['seed']}" + (", profiled" if record["profile"] else "")
     message = record["message"].splitlines()[0] if record["message"] else ""
-    print(
-        f"{seconds:7.1f}s  [{progress:3.0f}%]  {rss:>7}  {record['status']:<16}  "
-        f"{record['benchmark']} (seed {record['seed']}"
-        + (", profiled)" if record["profile"] else ")")
-        + (f": {message}" if message else ""),
-        flush=True,
+    line = (
+        f"{seconds:7.1f}s  [{progress:3.0f}%]  {rss:>7}  "
+        f"{STATUS_COLOR[record['status']]}{{{status}}}  {name} {HASH_COLOR}{{({seed})}}"
+        + (f": {cescape(message)}" if message else "")
     )
+    tty.info(colorize(line), format="c")
 
 
 def run(args):

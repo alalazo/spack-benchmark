@@ -62,6 +62,8 @@ def test_run_records_each_status(statuses_suite, tmp_path):
     out = solve_benchmark("run", statuses_suite, "-n", "2", "-o", output, fail_on_error=False)
     assert solve_benchmark.returncode == 1
     assert "3 samples not ok" in out
+    assert "wrong [kind=together, roots=1] (seed " in out
+    assert "): zlib-ng does not satisfy 'zlib-ng@:0.1'" in out
 
     metadata, samples = read(output)
     assert metadata["suite"] == "statuses"
