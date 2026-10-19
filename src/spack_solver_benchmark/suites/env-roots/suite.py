@@ -20,7 +20,7 @@ SUITE = Suite(
 for kind, ks in ROOTS.items():
     for k in ks:
         SUITE.add(name="radiuss", specs=RADIUSS[:k], kind=kind, timeout=TIMEOUT)
-for k in (4, 8, 16):
+for k in ALL:
     SUITE.add(
         name="radiuss+conflicts",
         specs=RADIUSS[:k] + CONFLICTS,
