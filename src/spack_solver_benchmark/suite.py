@@ -24,6 +24,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
 
 import spack.spec
 from spack.concretize_ui import SolveKind
+from spack.config import InternalConfigScope
 
 from .results import format_name
 
@@ -111,6 +112,8 @@ class Benchmark(NamedTuple):
     timeout: float
     #: Invariants checked on the concrete roots of every sample
     invariants: Sequence[Invariant]
+    #: Configuration scope of the benchmark, above the suite scope
+    config: Dict[str, Any]
 
     @property
     def name(self) -> str:
@@ -155,6 +158,7 @@ class Suite:
         reuse: Optional[int] = None,
         timeout: float = DEFAULT_TIMEOUT,
         invariants: Sequence[Invariant] = (),
+        config: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Add a benchmark to the suite. ``name`` is the name of its series, ``params`` tell
         apart the benchmarks of a series.
@@ -165,6 +169,10 @@ class Suite:
         is the number of specs from the reuse lockfile offered for reuse, none if None. The kind,
         the number of roots, and ``compilers`` and ``reuse`` when set, are added to the
         parameters of the benchmark.
+
+        ``config`` is a configuration scope, e.g. ``{"concretizer": {"static_analysis": True}}``,
+        that takes precedence over the suite scope. It is not added to the parameters, so
+        benchmarks differing only in ``config`` must set ``params``.
         """
         if isinstance(specs, str) or not specs:
             raise ValueError(f"'specs' must be a non-empty list of specs, not {specs!r}")
@@ -182,12 +190,16 @@ class Suite:
             if not isinstance(value, int) or value < 0:
                 raise ValueError(f"'{key}' must be a non-negative integer, not {value!r}")
             params[key] = value
+        config = config or {}
+        # Raises if the scope does not match the configuration schema
+        InternalConfigScope("benchmark", config)
         benchmark = Benchmark(
             series=name,
             params=params,
             specs=list(specs),
             timeout=timeout,
             invariants=list(invariants),
+            config=config,
         )
         if benchmark.name in self.benchmarks:
             raise ValueError(f"benchmark '{benchmark.name}' is defined twice")

@@ -22,6 +22,7 @@ def ok(benchmark, total, hashes, *, series=None, params=None):
         benchmark=benchmark,
         series=series or benchmark,
         params=params or {},
+        config={},
         seed=0,
         status=OK,
         timers=[{**timers, "total": total}],
@@ -72,7 +73,11 @@ def test_hash_change_fails(tmp_path, capsys):
 def test_unchanged_hashes_pass_and_report_status_changes(tmp_path, capsys):
     before = [ok(name, 1.0, [name]) for name in ("mfem", "hypre", "raja")]
     after = [ok("mfem", 0.5, ["mfem"]), ok("hypre", 0.5, ["hypre"])]
-    after.append(sample_record(benchmark="raja", series="raja", params={}, seed=0, status=TIMEOUT))
+    after.append(
+        sample_record(
+            benchmark="raja", series="raja", params={}, config={}, seed=0, status=TIMEOUT
+        )
+    )
     a, b = write(tmp_path / "a.json", before), write(tmp_path / "b.json", after)
     assert compare(a, b, plot=str(tmp_path / "plot.png")) == 0
     out = capsys.readouterr().out

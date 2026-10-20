@@ -3,6 +3,7 @@
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 import pytest
 
+import spack.config
 import spack.deptypes as dt
 import spack.spec
 from spack.concretize_ui import SolveKind
@@ -156,3 +157,34 @@ def test_roots_and_kind():
         suite.add(name="env", specs=["hdf5"], kind="unify")
     with pytest.raises(ValueError, match="'roots' is set by Suite.add, not in params"):
         suite.add(name="env", specs=["hdf5"], kind="together", params={"roots": 3})
+
+
+def test_config_scope_of_a_benchmark():
+    suite = Suite(description="config", platforms=["linux"])
+    for enabled in (False, True):
+        suite.add(
+            name="hdf5",
+            specs=["hdf5"],
+            kind="together",
+            params={"static_analysis": enabled},
+            config={"concretizer": {"static_analysis": enabled}},
+        )
+    suite.add(name="zlib", specs=["zlib"], kind="together")
+    assert [(b.name, b.config) for b in suite.select()] == [
+        (
+            "hdf5 [kind=together, roots=1, static_analysis=False]",
+            {"concretizer": {"static_analysis": False}},
+        ),
+        (
+            "hdf5 [kind=together, roots=1, static_analysis=True]",
+            {"concretizer": {"static_analysis": True}},
+        ),
+        ("zlib [kind=together, roots=1]", {}),
+    ]
+    with pytest.raises(spack.config.ConfigFormatError, match="is not of type 'boolean'"):
+        suite.add(
+            name="bad",
+            specs=["zlib"],
+            kind="together",
+            config={"concretizer": {"static_analysis": "yes"}},
+        )

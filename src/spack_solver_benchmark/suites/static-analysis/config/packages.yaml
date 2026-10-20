@@ -1,0 +1,70 @@
+# The glibc external of radiuss, and the packages section of the E4S stack of spack-packages
+# (stacks/e4s/spack.yaml at 14d4cfe7a8) without its target=x86_64_v3 requirements.
+packages:
+  glibc:
+    buildable: false
+    externals:
+    - spec: glibc@2.39
+      prefix: /usr
+  all:
+    variants: +mpi
+  c:
+    require: gcc
+  cxx:
+    require: gcc
+  fortran:
+    require: gcc
+  mpi:
+    require:
+    - mpich
+  blas:
+    require:
+    - openblas +shared
+  lapack:
+    require:
+    - openblas +shared
+  opengl:
+    buildable: false
+  binutils:
+    variants: +ld +gold +headers +libiberty ~nls
+  hdf5:
+    prefer:
+    - +fortran +hl +shared
+  libfabric:
+    require:
+    - ~cuda
+    - fabrics=sockets,tcp,udp,rxm
+  libunwind:
+    variants: +pic +xz
+  openblas:
+    variants: threads=openmp
+  rccl:
+    variants: amdgpu_target=gfx90a
+  trilinos:
+    prefer:
+    - +amesos2 +anasazi +belos +boost
+      +ifpack2 +intrepid2 +kokkos +minitensor +muelu
+      +nox +piro +phalanx +rol +sacado +stk +shards +shylu +stokhos +stratimikos
+      +teko +tempus +thyra +tpetra +trilinoscouplings +zoltan +zoltan2 gotype=long_long
+  mpich:
+    require:
+    - '~wrapperrpath ~hwloc'
+  suite-sparse:
+    require:
+    - ~cuda
+  tbb:
+    require:
+    - intel-tbb
+  vtk-m:
+    require:
+    - +examples
+  visit:
+    require:
+    - "~gui"
+  paraview:
+    require:
+    - "@5 +examples"
+    - "~qt %[virtuals=gl] osmesa"
+  boost:
+    require:
+    - cxxstd=17

@@ -132,7 +132,7 @@ def solve(request: SampleRequest) -> Dict[str, Any]:
     """Solve a benchmark once, and check its invariants. If requested, profile the solve."""
     suite = load_suite(request.suite)
     benchmark = suite.benchmarks[request.benchmark]
-    context = isolation.bind(suite, request.run_dir, request.builtin)
+    context = isolation.bind(suite, request.run_dir, request.builtin, benchmark.config)
     compilers = isolation.lockfile_compilers(request.run_dir)[: benchmark.compilers]
     reuse_set = []
     if benchmark.reuse:

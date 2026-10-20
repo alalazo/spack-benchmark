@@ -144,8 +144,10 @@ def _builtin(args) -> str:
 
 def list_suites(args):
     """list the available suites"""
-    for name in suite_names():
-        print(f"{name:<14}{find_suite(name).description}")
+    names = suite_names()
+    width = max(len(name) for name in names) + 2
+    for name in names:
+        print(f"{name:<{width}}{find_suite(name).description}")
 
 
 def _failure(outcome: runner.Outcome) -> Tuple[str, str]:
@@ -165,6 +167,7 @@ def _record(outcome: runner.Outcome) -> Dict[str, Any]:
         "benchmark": benchmark.name,
         "series": benchmark.series,
         "params": benchmark.params,
+        "config": benchmark.config,
         "seed": request.seed,
     }
     if outcome.status != "done":

@@ -13,11 +13,13 @@ Benchmarks are grouped in suites. To list the available suites:
 
 ```console
 $ spack solve-benchmark list
-compilers     solves with 1 to 8 compilers offered for reuse
-env-roots     RADIUSS packages solved as one environment, per solve kind
-propagation   variant propagation
-radiuss       RADIUSS packages, one solve each
-reuse         solves with 0 to 1900 specs of the E4S stack offered for reuse
+compilers        solves with 1 to 8 compilers offered for reuse
+duplicates       solves under each duplicates strategy
+env-roots        RADIUSS packages solved as one environment, per solve kind
+propagation      variant propagation
+radiuss          RADIUSS packages, one solve each
+reuse            solves with 0 to 1900 specs of the E4S stack offered for reuse
+static-analysis  solves with static analysis off and on, under the requirements of E4S
 ```
 
 To run a suite, and record its samples in a result file:
@@ -65,6 +67,7 @@ platform, operating system, microarchitecture and `spack-packages` commit. Each 
 
 - Spack's `defaults` configuration scope;
 - the configuration scope of the suite, which sets the target granularity;
+- the configuration scope of the benchmark, if it has one;
 - a scope of the run, with the builtin checkout, an empty store and a misc cache shared by the
   workers of the run.
 
@@ -81,11 +84,11 @@ A result file has one JSON record per line. The first record holds the metadata 
 suite, the builtin commit and whether the checkout had uncommitted changes, the host arch, the
 configuration scopes, the compilers in the lockfile, the Spack commit and the versions of clingo
 and Python. Each following record is a sample, appended as soon as it completes, with its
-benchmark, series and parameters, its seed, its status, the time spent in each phase of each
-solve, the clingo statistics of each solve (atoms, rules, bodies, vars, constraints, choices,
-conflicts and restarts), the hashes of the concrete roots, its profile if it was profiled, and
-the peak resident memory of its process in bytes. A sample has one solve per round for
-`when_possible`, and one per root for `separately`.
+benchmark, series, parameters and configuration scope, its seed, its status, the time spent in
+each phase of each solve, the clingo statistics of each solve (atoms, rules, bodies, vars,
+constraints, choices, conflicts and restarts), the hashes of the concrete roots, its profile if it
+was profiled, and the peak resident memory of its process in bytes. A sample has one solve per
+round for `when_possible`, and one per root for `separately`.
 
 ### Profiling
 
@@ -174,6 +177,21 @@ parameters go in `params`:
 for k in (1, 2, 4, 8):
     SUITE.add(
         name="mfem", specs=["mfem"], kind="together", compilers=k, invariants=[no_duplicates()]
+    )
+```
+
+`config` is a configuration scope of the benchmark, which takes precedence over the scope of the
+suite. It is recorded in each sample but is not a parameter, so a series varying it names the
+value in `params`:
+
+```python
+for strategy in ("none", "minimal", "full"):
+    SUITE.add(
+        name="mfem",
+        specs=["mfem"],
+        kind="together",
+        params={"duplicates": strategy},
+        config={"concretizer": {"duplicates": {"strategy": strategy}}},
     )
 ```
 

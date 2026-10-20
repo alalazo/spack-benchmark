@@ -3,10 +3,10 @@
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 """Hermetic configuration for the processes running a suite.
 
-The configuration of a worker is made of Spack's defaults, the suite scope and a run scope. Site,
-system and user scopes are never read, so the problem solved by a benchmark does not depend on
-how Spack is configured on the machine running it, except for the checkout of the builtin
-repository, whose commit is recorded in the results.
+The configuration of a worker is made of Spack's defaults, the suite scope, the scope of the
+benchmark if it has one, and a run scope. Site, system and user scopes are never read, so the
+problem solved by a benchmark does not depend on how Spack is configured on the machine running
+it, except for the checkout of the builtin repository, whose commit is recorded in the results.
 """
 
 import os
@@ -122,7 +122,9 @@ def reuse_factory(specs: List[spack.spec.Spec]) -> SpecFiltersFactory:
     return factory
 
 
-def _configuration(suite: Suite, run_dir: str, builtin: str) -> spack.config.Configuration:
+def _configuration(
+    suite: Suite, run_dir: str, builtin: str, benchmark_scope: Optional[Dict[str, Any]]
+) -> spack.config.Configuration:
     config = spack.config.create_from(
         (
             ConfigScopePriority.DEFAULTS,
@@ -134,6 +136,11 @@ def _configuration(suite: Suite, run_dir: str, builtin: str) -> spack.config.Con
         ),
         (ConfigScopePriority.CONFIG_FILES, DirectoryConfigScope("suite", suite.config_dir)),
     )
+    if benchmark_scope:
+        config.push_scope(
+            InternalConfigScope("benchmark", benchmark_scope),
+            priority=ConfigScopePriority.CONFIG_FILES,
+        )
     run_scope = {
         "config": {
             "install_tree": {"root": os.path.join(run_dir, "store")},
@@ -153,13 +160,15 @@ def _configuration(suite: Suite, run_dir: str, builtin: str) -> spack.config.Con
     return config
 
 
-def bind(suite: Suite, run_dir: str, builtin: str) -> spack.context.SpackContext:
+def bind(
+    suite: Suite, run_dir: str, builtin: str, benchmark_scope: Optional[Dict[str, Any]] = None
+) -> spack.context.SpackContext:
     """Make the configuration of a worker, and the context derived from it, the process globals.
 
     The store and the misc cache are in ``run_dir``, recipes are read from the checkout of
     spack-packages in ``builtin``.
     """
-    config = _configuration(suite, run_dir, builtin)
+    config = _configuration(suite, run_dir, builtin, benchmark_scope)
     spack.config.CONFIG = config
     context = spack.context.from_config(config)
     # Solver code that still reads process globals sees the same objects as the context

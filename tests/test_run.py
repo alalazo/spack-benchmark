@@ -301,3 +301,37 @@ def test_run_records_the_seed_of_a_sample_and_reruns_it(statuses_suite, tmp_path
     _, _, other = run(2, "other")
     assert again["statistics"] == first["statistics"]
     assert other["statistics"] != first["statistics"]
+
+
+CONFIG_PY = """
+import spack.platforms
+from spack_solver_benchmark.suite import Suite, satisfies
+SUITE = Suite(description="config", platforms=["linux"])
+TARGET = spack.platforms.host().default
+SUITE.add(
+    name="zlib-ng",
+    specs=["zlib-ng"],
+    kind="together",
+    params={"version": "2.0.7"},
+    config={
+        "packages": {"zlib-ng": {"require": "@2.0.7"}},
+        "concretizer": {"targets": {"granularity": "microarchitectures"}},
+    },
+    invariants=[satisfies(f"zlib-ng@2.0.7 target={TARGET}")],
+)
+"""
+
+
+def test_run_solves_in_the_config_scope_of_a_benchmark(statuses_suite, tmp_path):
+    """The scope of the benchmark requires an old version, and takes precedence over the generic
+    target granularity of the suite scope.
+    """
+    (tmp_path / "suites" / statuses_suite / "suite.py").write_text(CONFIG_PY)
+    output = str(tmp_path / "a.json")
+    solve_benchmark("run", statuses_suite, "-o", output)
+    _, (sample,) = read(output)
+    assert (sample["benchmark"], sample["status"]) == (
+        "zlib-ng [kind=together, roots=1, version=2.0.7]",
+        "ok",
+    )
+    assert sample["config"]["packages"] == {"zlib-ng": {"require": "@2.0.7"}}

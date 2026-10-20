@@ -32,6 +32,7 @@ def sample(k, total, *, hashes=("x",)):
         benchmark=f"mfem [compilers={k}]",
         series="mfem",
         params={"compilers": k},
+        config={},
         seed=0,
         status=OK,
         timers=[timers],
@@ -58,6 +59,7 @@ def test_report(tmp_path, capsys):
             benchmark="mfem [compilers=8]",
             series="mfem",
             params={"compilers": 8},
+            config={},
             seed=0,
             status=TIMEOUT,
         )
