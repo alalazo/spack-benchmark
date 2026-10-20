@@ -79,6 +79,19 @@ def series(samples: Samples) -> Dict[Tuple[str, str], Dict[str, Any]]:
     return result
 
 
+def labels(samples: Samples) -> Dict[str, str]:
+    """Short name of each benchmark, made of its series and the parameters that do not have the
+    same value in every benchmark.
+    """
+    params = {s["benchmark"]: (s["series"], s["params"]) for s in samples}
+    keys = set().union(*(p for _, p in params.values()))
+    varying = [k for k in keys if len({repr(p.get(k)) for _, p in params.values()}) > 1]
+    return {
+        benchmark: format_name(name, {k: v for k, v in p.items() if k in varying})
+        for benchmark, (name, p) in params.items()
+    }
+
+
 def is_number(value: Any) -> bool:
     return isinstance(value, (int, float)) and not isinstance(value, bool)
 
@@ -183,6 +196,7 @@ def compare(before_path: str, after_path: str, *, plot: str, share_y: bool = Tru
             medians,
             significant,
             series(before_samples + after_samples),
+            labels(before_samples + after_samples),
             plot=plot,
             share_y=share_y,
         )
@@ -247,6 +261,7 @@ def _plot(
     medians: Tuple[pd.DataFrame, pd.DataFrame],
     significant: Dict[str, Tuple[str, float]],
     all_series: Dict[Tuple[str, str], Dict[str, Any]],
+    names: Dict[str, str],
     *,
     plot: str,
     share_y: bool,
@@ -257,7 +272,7 @@ def _plot(
         _plot_series(medians, all_series, series_fig)
     else:
         bars_fig = fig
-    _plot_bars(before_df, after_df, significant, bars_fig, share_y=share_y)
+    _plot_bars(before_df, after_df, significant, names, bars_fig, share_y=share_y)
     fig.savefig(plot)
 
 
@@ -265,11 +280,13 @@ def _plot_bars(
     before_df: pd.DataFrame,
     after_df: pd.DataFrame,
     significant: Dict[str, Tuple[str, float]],
+    names: Dict[str, str],
     fig,
     *,
     share_y: bool,
 ) -> None:
     combined = pd.concat([before_df.assign(source=0), after_df.assign(source=1)])
+    combined["benchmark"] = combined["benchmark"].map(names)
     df = combined.groupby(["benchmark", "source"])[TIMING_COLS].describe()
 
     grid = fig.add_gridspec(2, 3)

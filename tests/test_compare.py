@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 import pytest
 
-from spack_solver_benchmark.compare import compare, series
+from spack_solver_benchmark.compare import compare, labels, series
 from spack_solver_benchmark.profiling import to_json
 from spack_solver_benchmark.results import OK, TIMEOUT, ResultsError, ResultWriter, sample_record
 
@@ -155,3 +155,25 @@ def test_prints_tool_versions_and_warns_when_they_differ(tmp_path, capsys):
     out = capsys.readouterr().out
     assert f"* `{a}`: clingo 5.8.0, Python 3.14.0" in out
     assert f"* `{b}`: clingo 5.7.1, Python 3.14.0" in out
+
+
+def test_labels_keep_only_the_parameters_that_vary():
+    radiuss = {"kind": "together", "roots": 1}
+    samples = [
+        ok(f"{name} [kind=together, roots=1]", 1.0, [name], series=name, params=radiuss)
+        for name in ("mfem", "hypre")
+    ]
+    assert labels(samples) == {
+        "mfem [kind=together, roots=1]": "mfem",
+        "hypre [kind=together, roots=1]": "hypre",
+    }
+
+    params = {"kind": "together", "roots": 1, "compilers": 2}
+    samples.append(
+        ok("mfem [kind=together, roots=1, compilers=2]", 1.0, ["m"], series="mfem", params=params)
+    )
+    assert labels(samples) == {
+        "mfem [kind=together, roots=1]": "mfem",
+        "hypre [kind=together, roots=1]": "hypre",
+        "mfem [kind=together, roots=1, compilers=2]": "mfem [compilers=2]",
+    }
