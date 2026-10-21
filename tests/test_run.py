@@ -9,6 +9,7 @@ import shutil
 
 import pytest
 
+import spack
 import spack.environment
 import spack.main
 import spack.repo
@@ -79,6 +80,7 @@ def test_run_records_each_status(statuses_suite, tmp_path):
     git = spack.util.git.git(required=True)
     assert metadata["builtin_repo"] == builtin_repo
     assert metadata["builtin"] == git("-C", builtin_repo, "rev-parse", "HEAD", output=str).strip()
+    assert metadata["spack"] == spack.get_spack_commit()
     assert [c.split("/")[0] for c in metadata["compilers"]] == ["gcc@13.5.0", "gcc@14.4.0"]
 
     by_name = {s["benchmark"]: s for s in samples}
@@ -353,7 +355,7 @@ def test_replay_with_the_seed_of_the_dumped_sample_solves_the_same_problems(
 
     replayed = str(tmp_path / "replay.json")
     out = solve_benchmark("replay", problems, "--dumped-seed", "-n", "3", "-o", replayed)
-    assert f"dumped by Spack {run_metadata['spack']}" in out
+    assert f"dumped by Spack@{run_metadata['spack']}" in out
     metadata, replays = read(replayed)
     assert metadata["replay"]["dump"] == problems
     assert {k: metadata[k] for k in ("suite", "builtin", "arch")} == {

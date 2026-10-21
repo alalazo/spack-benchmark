@@ -35,9 +35,33 @@ def matches(pattern: Optional[str], name: str) -> bool:
     return pattern is None or re.search(pattern, name) is not None
 
 
-def builtin_ref(commit: str, dirty: bool) -> str:
-    """Label of a commit of the builtin repository."""
-    return f"builtin@{commit}" + (" with uncommitted changes" if dirty else "")
+#: Checkouts whose commit, under their key, and state, under ``<key>_dirty``, are recorded in the
+#: metadata, with their description
+CHECKOUTS = {"spack": "Spack", "builtin": "builtin"}
+
+
+def checkout_ref(key: str, commit: Optional[str], dirty: bool) -> str:
+    """Label of a commit of a checkout in :data:`CHECKOUTS`. The commit is None if it was not a
+    git checkout.
+    """
+    if commit is None:
+        return f"{CHECKOUTS[key]} outside a git checkout"
+    return f"{CHECKOUTS[key]}@{commit}" + (" with uncommitted changes" if dirty else "")
+
+
+def recorded_state(key: str, record: Dict[str, Any]) -> Tuple[Optional[str], bool]:
+    """Commit and dirty state of a checkout in :data:`CHECKOUTS` recorded in ``record``."""
+    return record.get(key), record.get(f"{key}_dirty", False)
+
+
+def recorded_ref(key: str, record: Dict[str, Any]) -> str:
+    """Label of the commit of a checkout in :data:`CHECKOUTS` recorded in ``record``."""
+    return checkout_ref(key, *recorded_state(key, record))
+
+
+def checkout_refs(metadata: Dict[str, Any]) -> str:
+    """Labels of the commits of the checkouts recorded in the metadata of a run."""
+    return ", ".join(recorded_ref(key, metadata) for key in CHECKOUTS)
 
 
 def tool_versions(metadata: Dict[str, Any]) -> str:

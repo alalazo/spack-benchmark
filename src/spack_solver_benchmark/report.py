@@ -15,7 +15,7 @@ from tabulate import tabulate
 
 from . import profiling
 from .compare import Samples, is_number, keys, sample_sums, series, ties
-from .results import OK, builtin_ref, matches, read, tool_versions
+from .results import OK, checkout_refs, matches, read, recorded_ref, tool_versions
 
 #: Number of functions in the profile table
 TOP = 20
@@ -38,15 +38,16 @@ def report(path: str, *, filter: Optional[str] = None, focus: Optional[str] = No
     medians, counts = groups.median(), groups.size()
 
     print(f"# Report on {path}\n")
-    ref = builtin_ref(metadata.get("builtin"), metadata.get("builtin_dirty"))
     print(
-        f"Suite `{metadata.get('suite')}`, {ref}, {metadata.get('arch')}, "
-        f"Spack {metadata.get('spack')}, {tool_versions(metadata)}. {len(samples)} samples, "
+        f"Suite `{metadata.get('suite')}`, {metadata.get('arch')}, {checkout_refs(metadata)}, "
+        f"{tool_versions(metadata)}. {len(samples)} samples, "
         f"{len(samples) - len(measured)} not ok, {len(profiled)} profiled.\n"
     )
     replay = metadata.get("replay")
     if replay:
-        print(f"Replay of the dump in {replay['dump']}, written by Spack {replay['spack']}.\n")
+        print(
+            f"Replay of the dump in {replay['dump']}, written by {recorded_ref('spack', replay)}.\n"
+        )
 
     print("## Phase shares (median)\n")
     _print_table(*_phase_shares(medians, counts, phases))

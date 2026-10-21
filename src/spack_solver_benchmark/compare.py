@@ -11,7 +11,17 @@ import numpy as np
 import pandas as pd
 from scipy.stats import wilcoxon
 
-from .results import OK, TOOLS, ResultsError, format_name, read, tool_versions
+from .results import (
+    CHECKOUTS,
+    OK,
+    TOOLS,
+    ResultsError,
+    checkout_refs,
+    format_name,
+    read,
+    recorded_state,
+    tool_versions,
+)
 
 #: Phases that ``compare`` tests and plots, among those the samples time
 PHASES = ("setup", "load", "ground", "solve")
@@ -19,21 +29,18 @@ ALPHA = 0.05
 
 #: Metadata that must be equal for two result files to be comparable, with its description. Runs
 #: have no dump id.
-COMPARABLE = (
-    ("suite", "suite"),
-    ("builtin", "builtin ref"),
-    ("arch", "arch"),
-    ("dump_id", "replayed dump"),
-)
+COMPARABLE = (("suite", "suite"), ("arch", "arch"), ("dump_id", "replayed dump"))
 
 Samples = List[Dict[str, Any]]
 
 
-def check_comparable(before: Dict[str, Any], after: Dict[str, Any]) -> None:
-    """Raise if the two result files did not solve the same problems."""
-    for key, label in COMPARABLE:
+def check_comparable(before: Dict[str, Any], after: Dict[str, Any], *, pinned: str) -> None:
+    """Raise if the two result files did not solve the same problems, or differ in the commit of
+    ``pinned``.
+    """
+    for key, description in (*COMPARABLE, (pinned, f"{CHECKOUTS[pinned]} commit")):
         if before.get(key) != after.get(key):
-            raise ResultsError(f"{label} differs: {before.get(key)} vs {after.get(key)}")
+            raise ResultsError(f"{description} differs: {before.get(key)} vs {after.get(key)}")
 
 
 def sample_sums(samples: Samples, field: str, columns: List[str]) -> pd.DataFrame:
@@ -154,30 +161,39 @@ def _hashes_str(solutions: Set[Tuple[str, ...]]) -> str:
     return ", ".join(sorted(" ".join(f"`{h[:7]}`" for h in hashes) for hashes in solutions))
 
 
-def compare(before_path: str, after_path: str, *, plot: str, share_y: bool = True) -> int:
-    """Print a markdown report comparing two result files, and write a plot.
+def compare(
+    before_path: str,
+    after_path: str,
+    *,
+    plot: str,
+    share_y: bool = True,
+    pinned: str = "builtin",
+) -> int:
+    """Print a markdown report comparing two result files, and write a plot. Both files must be
+    run on the same commit of the checkout ``pinned``, a key of :data:`CHECKOUTS`, with no
+    uncommitted changes.
 
-    Returns 1 if a benchmark changed solution, 0 otherwise.
+    Returns 1 if a benchmark changed solution with the builtin checkout pinned, 0 otherwise.
     """
     before_meta, before_samples = read(before_path)
     after_meta, after_samples = read(after_path)
-    for path, metadata in ((before_path, before_meta), (after_path, after_meta)):
-        if metadata.get("builtin_dirty"):
-            raise ResultsError(f"{path} was run on a builtin checkout with uncommitted changes")
-    check_comparable(before_meta, after_meta)
+    files = ((before_path, before_meta), (after_path, after_meta))
+    checkout = CHECKOUTS[pinned]
+    for path, metadata in files:
+        commit, dirty = recorded_state(pinned, metadata)
+        if commit is None:
+            raise ResultsError(f"{path} records no {checkout} commit")
+        if dirty:
+            raise ResultsError(f"{path} was run on a {checkout} checkout with uncommitted changes")
+    check_comparable(before_meta, after_meta, pinned=pinned)
     before_phases, after_phases = phases(before_samples), phases(after_samples)
     if before_phases and after_phases and before_phases != after_phases:
         raise ResultsError(
             f"timed phases differ: {', '.join(before_phases)} vs {', '.join(after_phases)}"
         )
 
-    print("## Tool versions\n")
-    _print_items(
-        [
-            f"`{before_path}`: {tool_versions(before_meta)}",
-            f"`{after_path}`: {tool_versions(after_meta)}",
-        ]
-    )
+    print("## Versions\n")
+    _print_items([f"`{p}`: {checkout_refs(m)}, {tool_versions(m)}" for p, m in files])
     for key, label in TOOLS:
         if before_meta[key] != after_meta[key]:
             warnings.warn(f"{label} version differs: {before_meta[key]} vs {after_meta[key]}")
@@ -185,9 +201,12 @@ def compare(before_path: str, after_path: str, *, plot: str, share_y: bool = Tru
     print("## Status changes\n")
     _print_items(status_changes(before_samples, after_samples))
 
+    fail_on_hashes = pinned == "builtin"
     changed = hash_changes(before_samples, after_samples)
     if any(s["hashes"] for s in before_samples) or any(s["hashes"] for s in after_samples):
         print("## Hash changes\n")
+        if not fail_on_hashes:
+            print("Hash changes do not fail the comparison.\n")
         _print_items(changed)
         print("## Ties between optimal solutions\n")
         _print_items(
@@ -220,7 +239,7 @@ def compare(before_path: str, after_path: str, *, plot: str, share_y: bool = Tru
         )
     else:
         print("No benchmark has ok samples in both files.")
-    return 1 if changed else 0
+    return 1 if changed and fail_on_hashes else 0
 
 
 def _print_items(items: List[str]) -> None:

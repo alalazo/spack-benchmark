@@ -15,7 +15,7 @@ import gzip
 import json
 import os
 import uuid
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 #: Version of the dump format
 FORMAT = 1
@@ -35,11 +35,19 @@ def make_directory(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
 
-def write_metadata(path: str, *, spack: str, inputs: Dict[str, Any]) -> None:
-    """Write the metadata of a dump: the Spack commit and the inputs of the problems of the run,
-    with a random id that replays of the dump record.
+def write_metadata(
+    path: str, *, spack: Optional[str], spack_dirty: bool, inputs: Dict[str, Any]
+) -> None:
+    """Write the metadata of a dump: the state of the Spack checkout and the inputs of the
+    problems of the run, with a random id that replays of the dump record.
     """
-    metadata = {"format": FORMAT, "id": uuid.uuid4().hex, "spack": spack, "inputs": inputs}
+    metadata = {
+        "format": FORMAT,
+        "id": uuid.uuid4().hex,
+        "spack": spack,
+        "spack_dirty": spack_dirty,
+        "inputs": inputs,
+    }
     _write_json(os.path.join(path, METADATA), metadata)
 
 

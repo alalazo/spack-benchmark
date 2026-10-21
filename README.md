@@ -105,12 +105,26 @@ $ spack solve-benchmark compare before.json after.json -o plot.png
 
 `compare` refuses two files whose suite, builtin commit or arch differ, files run on a builtin
 checkout with uncommitted changes, two files that timed different phases, such as a replay (below)
-and a run, and two replays of different dumps. It prints the versions of clingo and Python of each
-file, and warns if they differ. It lists the benchmarks whose statuses changed and those whose
-solution changed, then runs a statistical test on the timings of the `ok` samples and generates a
-plot. Benchmarks of a series that differ only in one numeric parameter get a panel in the plot,
-with the median time of each phase against that parameter: the `env-roots` suite has one panel
-per kind, with time against the number of roots. It exits with status 1 if any solution changed.
+and a run, and two replays of different dumps. It prints the Spack and builtin commits and the
+versions of clingo and Python of each file, and warns if the versions of clingo or Python
+differ. It lists the benchmarks whose statuses changed and those whose solution changed, then runs
+a statistical test on the timings of the `ok` samples and generates a plot. Benchmarks of a series
+that differ only in one numeric parameter get a panel in the plot, with the median time of each
+phase against that parameter: the `env-roots` suite has one panel per kind, with time against the
+number of roots. It exits with status 1 if any solution changed.
+
+To benchmark a change to spack-packages, run the suite with the same Spack on both checkouts:
+
+```console
+$ spack solve-benchmark run radiuss --builtin ~/spack-packages -o before.json
+$ spack solve-benchmark run radiuss --builtin ~/pr-checkout -o after.json
+$ spack solve-benchmark compare before.json after.json --packages-change
+```
+
+With `--packages-change`, `compare` refuses files whose Spack commits differ, files run by a Spack
+checkout with uncommitted changes or outside a git checkout, and accepts files whose builtin
+commits differ, or whose builtin checkout had uncommitted changes. Changed recipes change the
+hashes of the specs that use them, so hash changes do not make `compare` exit with status 1.
 
 ## Reporting on one run
 

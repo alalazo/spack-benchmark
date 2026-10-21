@@ -8,7 +8,6 @@ import tempfile
 import warnings
 from typing import Any, Dict, List, Optional, Tuple
 
-import spack
 import spack.config
 import spack.error
 import spack.platforms
@@ -30,8 +29,10 @@ from spack_solver_benchmark.results import (
     TIMEOUT,
     ResultsError,
     ResultWriter,
-    builtin_ref,
+    checkout_ref,
     matches,
+    recorded_ref,
+    recorded_state,
     sample_record,
     tool_versions,
 )
@@ -97,6 +98,12 @@ def setup_parser(subparser: argparse.ArgumentParser):
     compare_parser.add_argument(
         "--no-share-y",
         help="do not share y-axis between phase plots",
+        action="store_true",
+    )
+    compare_parser.add_argument(
+        "--packages-change",
+        help="the files differ in spack-packages: require the same Spack commit instead of the "
+        "same builtin commit, and do not fail on hash changes",
         action="store_true",
     )
 
@@ -217,9 +224,13 @@ def _print_sample(record: Dict[str, Any], seconds: float, progress: float) -> No
 
 
 def _metadata(args, **fields) -> Dict[str, Any]:
-    """Metadata of a result file: the Spack commit, the sampling arguments, and ``fields``."""
+    """Metadata of a result file: the state of the Spack checkout, the sampling arguments, and
+    ``fields``.
+    """
+    commit, dirty = isolation.spack_state()
     return {
-        "spack": spack.get_spack_commit(),
+        "spack": commit,
+        "spack_dirty": dirty,
         "repetitions": args.repetitions,
         "filter": args.filter,
         **fields,
@@ -298,7 +309,7 @@ def run(args):
                     f"benchmark '{b.name}' takes {b.reuse} specs for reuse, the reuse lockfile "
                     f"of {suite.name} has {reuse_set} reusable specs"
                 )
-        ref = builtin_ref(inputs["builtin"], inputs["builtin_dirty"])
+        ref = recorded_ref("builtin", inputs)
         reuse = "" if reuse_set is None else f", {reuse_set} specs in reuse lockfile"
         tty.msg(
             f"suite {suite.name}: {ref}, {inputs['arch']}, {compilers} compilers from "
@@ -308,7 +319,12 @@ def run(args):
         inputs = {"suite": suite.name, **inputs}
         metadata = _metadata(args, profile=args.profile, **inputs, **tools)
         if args.dump:
-            dump.write_metadata(args.dump, spack=metadata["spack"], inputs=inputs)
+            dump.write_metadata(
+                args.dump,
+                spack=metadata["spack"],
+                spack_dirty=metadata["spack_dirty"],
+                inputs=inputs,
+            )
 
         tasks = []
         for i, b in enumerate(benchmarks):
@@ -340,8 +356,7 @@ def run(args):
                 )
         tty.msg(f"wrote the problems of {len(dumped)} benchmarks to {args.dump}")
 
-    state = (inputs["builtin"], inputs["builtin_dirty"])
-    if isolation.checkout_state(inputs["builtin_repo"]) != state:
+    if isolation.checkout_state(inputs["builtin_repo"]) != recorded_state("builtin", inputs):
         raise SuiteError(
             f"{inputs['builtin_repo']} changed during the run, so the samples in {args.output} "
             "may have solved different problems"
@@ -373,12 +388,16 @@ def replay(args):
         **dump_metadata["inputs"],
         **worker.tools(),
         dump_id=dump_metadata["id"],
-        replay={"dump": os.path.abspath(args.dump), "spack": dump_metadata["spack"]},
+        replay={
+            "dump": os.path.abspath(args.dump),
+            "spack": dump_metadata["spack"],
+            "spack_dirty": dump_metadata["spack_dirty"],
+        },
     )
-    ref = builtin_ref(metadata["builtin"], metadata["builtin_dirty"])
+    ref = recorded_ref("builtin", metadata)
+    spack = recorded_ref("spack", dump_metadata)
     tty.msg(
-        f"replaying {len(dumped)} benchmarks of suite {metadata['suite']} ({ref}), dumped by "
-        f"Spack {dump_metadata['spack']}"
+        f"replaying {len(dumped)} benchmarks of suite {metadata['suite']} ({ref}), dumped by {spack}"
     )
     tty.msg(tool_versions(metadata))
     return _sample(tasks, args, metadata)
@@ -386,7 +405,13 @@ def replay(args):
 
 def compare(args):
     """compare two result files: status and hash changes, and a statistical test on timings"""
-    return compare_files(args.before, args.after, plot=args.output, share_y=not args.no_share_y)
+    return compare_files(
+        args.before,
+        args.after,
+        plot=args.output,
+        share_y=not args.no_share_y,
+        pinned="spack" if args.packages_change else "builtin",
+    )
 
 
 def report(args):
@@ -398,7 +423,7 @@ def regenerate(args):
     """concretize the lockfiles of a suite again, in the configuration of the suite"""
     suite = find_suite(args.suite)
     builtin = _builtin(args)
-    ref = builtin_ref(*isolation.checkout_state(builtin))
+    ref = checkout_ref("builtin", *isolation.checkout_state(builtin))
     tty.msg(f"Concretizing the lockfiles of suite {args.suite} with {ref}...")
     with tempfile.TemporaryDirectory(prefix="spack-benchmark-") as run_dir:
         lockfiles = runner.call(worker.regenerate, (suite.path, run_dir, builtin))

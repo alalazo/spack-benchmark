@@ -9,6 +9,7 @@ from spack_solver_benchmark.results import OK, TIMEOUT, ResultsError, ResultWrit
 
 METADATA = {
     "suite": "radiuss",
+    "spack": "ssss",
     "builtin": "aaaa",
     "arch": "linux-ubuntu24.04-alderlake",
     "clingo": "5.8.0",
@@ -40,7 +41,6 @@ def write(path, samples, **metadata):
 @pytest.mark.parametrize(
     "key,value,message",
     [
-        ("builtin", "bbbb", "builtin ref differs: aaaa vs bbbb"),
         ("arch", "linux-ubuntu24.04-zen3", "arch differs"),
         ("suite", "other", "suite differs"),
         ("dump_id", "1", "replayed dump differs: None vs 1"),
@@ -84,15 +84,6 @@ def test_unchanged_hashes_pass_and_report_status_changes(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "* `raja`: ok -> timeout" in out
     assert (tmp_path / "plot.png").exists()
-
-
-def test_refuses_files_run_on_a_dirty_checkout(tmp_path):
-    a = write(tmp_path / "a.json", [ok("mfem", 1.0, ["x"])])
-    b = write(tmp_path / "b.json", [ok("mfem", 1.0, ["x"])], builtin_dirty=True)
-    with pytest.raises(
-        ResultsError, match="b.json was run on a builtin checkout with uncommitted"
-    ):
-        compare(a, b, plot=str(tmp_path / "plot.png"))
 
 
 def compilers(k, total):
@@ -152,15 +143,15 @@ def test_profiled_samples_are_left_out_of_the_performance_comparison(tmp_path, c
     assert "| mfem        |            0.25 |           0.12 |     0.5 |              -50 |" in out
 
 
-def test_prints_tool_versions_and_warns_when_they_differ(tmp_path, capsys):
+def test_prints_versions_and_warns_when_tools_differ(tmp_path, capsys):
     samples = [ok("mfem", 1.0, ["x"]), ok("hypre", 1.0, ["y"])]
     a = write(tmp_path / "a.json", samples)
     b = write(tmp_path / "b.json", samples, clingo="5.7.1")
     with pytest.warns(UserWarning, match="clingo version differs: 5.8.0 vs 5.7.1"):
         compare(a, b, plot=str(tmp_path / "plot.png"))
     out = capsys.readouterr().out
-    assert f"* `{a}`: clingo 5.8.0, Python 3.14.0" in out
-    assert f"* `{b}`: clingo 5.7.1, Python 3.14.0" in out
+    assert f"* `{a}`: Spack@ssss, builtin@aaaa, clingo 5.8.0, Python 3.14.0" in out
+    assert f"* `{b}`: Spack@ssss, builtin@aaaa, clingo 5.7.1, Python 3.14.0" in out
 
 
 def test_labels_keep_only_the_parameters_that_vary():
@@ -207,3 +198,35 @@ def test_refuses_files_that_timed_other_phases(tmp_path):
     message = "timed phases differ: setup, load, ground, solve vs load, ground, solve"
     with pytest.raises(ResultsError, match=message):
         compare(a, b, plot=str(tmp_path / "plot.png"))
+
+
+def test_pinned_spack_compares_other_recipes_and_lists_hash_changes(tmp_path, capsys):
+    before = [ok("mfem", 1.0, ["x"]), ok("hypre", 1.0, ["y"])]
+    after = [ok("mfem", 1.0, ["z"]), ok("hypre", 1.0, ["y"])]
+    a = write(tmp_path / "a.json", before)
+    b = write(tmp_path / "b.json", after, builtin="bbbb", builtin_dirty=True)
+    assert compare(a, b, plot=str(tmp_path / "plot.png"), pinned="spack") == 0
+    out = capsys.readouterr().out
+    assert f"* `{b}`: Spack@ssss, builtin@bbbb with uncommitted changes" in out
+    assert "* `mfem`: `x` -> `z`" in out
+
+
+@pytest.mark.parametrize(
+    "pinned,metadata,message",
+    [
+        ("builtin", {"builtin": "bbbb"}, "builtin commit differs: aaaa vs bbbb"),
+        (
+            "builtin",
+            {"builtin_dirty": True},
+            "b.json was run on a builtin checkout with uncommitted",
+        ),
+        ("spack", {"spack": "tttt"}, "Spack commit differs: ssss vs tttt"),
+        ("spack", {"spack_dirty": True}, "b.json was run on a Spack checkout with uncommitted"),
+        ("spack", {"spack": None}, "b.json records no Spack commit"),
+    ],
+)
+def test_refuses_files_run_on_another_pinned_checkout(tmp_path, pinned, metadata, message):
+    a = write(tmp_path / "a.json", [ok("mfem", 1.0, ["x"])])
+    b = write(tmp_path / "b.json", [ok("mfem", 1.0, ["x"])], **metadata)
+    with pytest.raises(ResultsError, match=message):
+        compare(a, b, plot=str(tmp_path / "plot.png"), pinned=pinned)

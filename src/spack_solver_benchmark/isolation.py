@@ -15,9 +15,11 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import spack.binary_distribution
 import spack.caches
+import spack.cmd
 import spack.config
 import spack.context
 import spack.environment
+import spack.paths
 import spack.platforms
 import spack.repo
 import spack.solver.asp
@@ -46,7 +48,7 @@ def checkout_dir(path: str) -> str:
     Raises if the path is not a git checkout, since Spack would clone the repository there.
     """
     path = os.path.abspath(path)
-    if not os.path.exists(os.path.join(path, ".git")):
+    if not spack.cmd.is_git_repo(path):
         raise SuiteError(f"{path} is not a git checkout of spack-packages")
     return path
 
@@ -59,6 +61,15 @@ def checkout_state(path: str) -> Tuple[str, bool]:
     commit = git("-C", path, "rev-parse", "HEAD", output=str).strip()
     status = git("-C", path, "status", "--porcelain", "--", ".", output=str)
     return commit, bool(status.strip())
+
+
+def spack_state() -> Tuple[Optional[str], bool]:
+    """State of the Spack checkout running this, as in :func:`checkout_state`. The commit is None
+    if Spack is not in a git checkout.
+    """
+    if not spack.cmd.spack_is_git_repo():
+        return None, False
+    return checkout_state(spack.paths.prefix)
 
 
 def copy_environments(suite: Suite, run_dir: str) -> None:
