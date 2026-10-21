@@ -103,10 +103,11 @@ clingo shows up as `_run_clingo`. Profiled samples are left out of the timings o
 $ spack solve-benchmark compare before.json after.json -o plot.png
 ```
 
-`compare` refuses two files whose suite, builtin commit or arch differ, and files run on a builtin
-checkout with uncommitted changes. It prints the versions of clingo and Python of each file, and
-warns if they differ. It lists the benchmarks whose statuses changed and those whose solution
-changed, then runs a statistical test on the timings of the `ok` samples and generates a
+`compare` refuses two files whose suite, builtin commit or arch differ, files run on a builtin
+checkout with uncommitted changes, two files that timed different phases, such as a replay (below)
+and a run, and two replays of different dumps. It prints the versions of clingo and Python of each
+file, and warns if they differ. It lists the benchmarks whose statuses changed and those whose
+solution changed, then runs a statistical test on the timings of the `ok` samples and generates a
 plot. Benchmarks of a series that differ only in one numeric parameter get a panel in the plot,
 with the median time of each phase against that parameter: the `env-roots` suite has one panel
 per kind, with time against the number of roots. It exits with status 1 if any solution changed.
@@ -134,6 +135,36 @@ and `--focus PATTERN` restricts the profile to the stacks with a frame matching 
 written as `function (file:line)`, with the path of the file in its `sys.path` entry and the first
 line of the function, e.g. `reorder_flags (spack/solver/asp.py:3182)`, so
 `--focus '^reorder_flags '` selects the post-processing of the flags of a solve.
+
+## Replaying dumped problems
+
+To time a change to the `.lp` files of the solver without running setup again, dump the problems
+of a suite once, then replay them before and after the change:
+
+```console
+$ spack solve-benchmark run radiuss --dump problems -o dump.json
+...
+==> wrote the problems of 34 benchmarks to problems
+$ spack solve-benchmark replay problems -r 5 -o before.json
+$ $EDITOR lib/spack/spack/solver/concretize.lp
+$ spack solve-benchmark replay problems -r 5 -o after.json
+$ spack solve-benchmark compare before.json after.json
+```
+
+`--dump DIR` writes to a new directory, for the first sample of each benchmark, the problem of each
+of its solves and the names of the control files clingo loaded. The statements of a problem are
+stored in the order setup emitted them. `replay` loads, grounds and solves each problem with the
+control files of the Spack running it, and writes a result file with the time of each of those
+phases for each solve. A replayed sample shuffles the problems with its seed as a sample of `run`
+does. `--dumped-seed` gives each replayed sample the seed of the dumped sample of its benchmark,
+so clingo gets the same input as in that sample: a slow sample of the run is reproduced with
+`replay --dumped-seed --filter NAME`. `replay` takes `-r`, `-n`, `--filter`, `--seed` and
+`--no-shuffle` as `run` does, and has the timeouts of the dumped benchmarks.
+
+A replayed sample is `error` if its problem is unsatisfiable or its best model has errors.
+Invariants are not checked, and no hashes are recorded, since the specs are not built from the
+models, so `compare` reports no hash changes or ties for replays. A control file added to the
+solver after the dump is not loaded, unless an `#include` in a loaded file names it.
 
 ## Writing a suite
 

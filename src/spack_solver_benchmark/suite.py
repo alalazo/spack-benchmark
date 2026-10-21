@@ -18,7 +18,6 @@ process, so they do not need to be importable or picklable.
 
 import importlib.machinery
 import os
-import re
 import types
 from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence
 
@@ -26,7 +25,7 @@ import spack.spec
 from spack.concretize_ui import SolveKind
 from spack.config import InternalConfigScope
 
-from .results import format_name
+from .results import format_name, matches
 
 #: Directory containing the suites shipped with the extension
 SUITES_DIR = os.path.join(os.path.dirname(__file__), "suites")
@@ -120,6 +119,15 @@ class Benchmark(NamedTuple):
         """Unique name of the benchmark within its suite, made of its series and parameters."""
         return format_name(self.series, self.params)
 
+    def labels(self) -> Dict[str, Any]:
+        """Fields of a sample record that identify the benchmark."""
+        return {
+            "benchmark": self.name,
+            "series": self.series,
+            "params": self.params,
+            "config": self.config,
+        }
+
     @property
     def kind(self) -> SolveKind:
         """How the roots are distributed over solves."""
@@ -209,10 +217,7 @@ class Suite:
         """Benchmarks whose name, which includes their parameters, matches the regular expression
         passed as argument.
         """
-        if pattern is None:
-            return list(self.benchmarks.values())
-        regex = re.compile(pattern)
-        return [b for b in self.benchmarks.values() if regex.search(b.name)]
+        return [b for b in self.benchmarks.values() if matches(pattern, b.name)]
 
     @property
     def config_dir(self) -> str:

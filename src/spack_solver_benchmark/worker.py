@@ -20,7 +20,7 @@ import os
 import platform
 import random
 import resource
-from typing import Any, Dict, List, NamedTuple, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 import spack.solver.asp as asp
 import spack.solver.compat
@@ -29,10 +29,13 @@ import spack.traverse
 import spack.util.timer
 from spack.concretize_ui import SolveKind
 
-from . import isolation, profiling
+from . import dump, isolation, profiling
 from .suite import Solved, load_suite
 
 NO_COMPILER_DETECTION = "spack_solver_benchmark.no_compiler_detection"
+
+#: Directory of the control files of the solver, which their dumped names are relative to
+SOLVER_DIR = os.path.dirname(asp.__file__)
 
 #: Clingo statistics recorded for each driver call, with their path in the statistics of clingo
 STATISTICS = {
@@ -50,8 +53,7 @@ STATISTICS = {
 def warmup(payload: Tuple[str, str, str]) -> Dict[str, Any]:
     """Prepare the run directory, and warm its misc cache.
 
-    Returns the inputs of the problem that come from the host and the builtin checkout, and the
-    versions of clingo and Python that solve it.
+    Returns the inputs of the problem that come from the host and the builtin checkout.
     """
     suite_path, run_dir, builtin = payload
     suite = load_suite(suite_path)
@@ -60,8 +62,13 @@ def warmup(payload: Tuple[str, str, str]) -> Dict[str, Any]:
     # describe checks the lockfile, so a bad one fails before the indexes are built
     inputs = isolation.describe(context, run_dir)
     isolation.warm_misc_cache(context)
+    return inputs
+
+
+def tools() -> Dict[str, str]:
+    """Versions of clingo and Python in this process."""
     clingo = getattr(spack.solver.compat.clingo(), "__version__", "unknown")
-    return {**inputs, "clingo": clingo, "python": platform.python_version()}
+    return {"clingo": clingo, "python": platform.python_version()}
 
 
 class SampleRequest(NamedTuple):
@@ -77,6 +84,8 @@ class SampleRequest(NamedTuple):
     seed: int
     #: Whether to profile the solve
     profile: bool = False
+    #: Directory to write the problems of the sample to, if any, see :mod:`dump`
+    dump_dir: Optional[str] = None
 
 
 def _timings(timer: spack.util.timer.Timer) -> Dict[str, float]:
@@ -90,26 +99,58 @@ def _statistics(stats: Dict[str, Any]) -> Dict[str, int]:
     }
 
 
+class _LoadRecorder:
+    """Stands in for a clingo control, and records the files loaded into it."""
+
+    def __init__(self, control: Any) -> None:
+        self.control = control
+        self.loaded: List[str] = []
+
+    def load(self, path: str) -> None:
+        self.loaded.append(path)
+        self.control.load(path)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.control, name)
+
+
+def _seed_shuffle(seed: int, solve: int) -> None:
+    """Seed the module-level generator of random, which the driver shuffles problems with."""
+    random.seed(f"{seed}/{solve}")
+
+
 class _TimedDriver:
     """Stands in for the driver of a ``Solver``, and stores the timings and clingo statistics of
     each of its solves. Each solve reseeds the shuffle of the problem, since solver performance
-    depends on the order of facts.
+    depends on the order of facts. If ``dump_dir`` is a directory, the problem of each solve is
+    written there, see :mod:`dump`.
     """
 
-    def __init__(self, driver: asp.PyclingoDriver, seed: int) -> None:
+    def __init__(self, driver: asp.PyclingoDriver, seed: int, dump_dir: Optional[str]) -> None:
         self.driver = driver
         self.seed = seed
-        # The driver shuffles the problem with the module-level generator of random
+        self.dump_dir = dump_dir
         os.environ["SPACK_SOLVER_RANDOMIZATION"] = "1"
         self.timers: List[Dict[str, float]] = []
         self.statistics: List[Dict[str, int]] = []
+        #: Problem file and control files of each dumped solve
+        self.solves: List[Dict[str, Any]] = []
 
-    def solve(self, *args, **kwargs):
-        random.seed(f"{self.seed}/{len(self.timers)}")
-        result, timer, stats = self.driver.solve(*args, **kwargs)
+    def solve(self, setup: asp.SpackSolverSetup, *args, **kwargs):
+        _seed_shuffle(self.seed, len(self.timers))
+        control = _LoadRecorder(spack.solver.compat.default_clingo_control())
+        result, timer, stats = self.driver.solve(setup, *args, control=control, **kwargs)
+        if self.dump_dir:
+            self._dump(setup, control.loaded)
         self.timers.append(_timings(timer))
         self.statistics.append(_statistics(stats))
         return result, timer, stats
+
+    def _dump(self, setup: asp.SpackSolverSetup, loaded: List[str]) -> None:
+        statements = asp._strip_asp_problem(setup.gen.asp_problem)
+        control_files = [os.path.relpath(path, SOLVER_DIR) for path in loaded]
+        entry = dump.write_solve(self.dump_dir, len(self.solves), statements, control_files)
+        self.solves.append(entry)
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self.driver, name)
@@ -141,9 +182,13 @@ def solve(request: SampleRequest) -> Dict[str, Any]:
     sampler = profiling.StackSampler() if request.profile else None
     with sampler or contextlib.nullcontext():
         solver = asp.Solver(context=context, specs_factory=isolation.reuse_factory(offered))
-        driver = solver.driver = _TimedDriver(solver.driver, request.seed)
+        driver = solver.driver = _TimedDriver(solver.driver, request.seed, request.dump_dir)
         specs = [spack.spec.Spec(s) for s in benchmark.specs]
         roots = _concretize(solver, benchmark.kind, specs)
+    if request.dump_dir:
+        dump.write_benchmark(
+            request.dump_dir, benchmark.labels(), request.seed, benchmark.timeout, driver.solves
+        )
     solved = Solved(roots=roots, reuse_set=reuse_set)
     return {
         "timers": driver.timers,
@@ -151,9 +196,82 @@ def solve(request: SampleRequest) -> Dict[str, Any]:
         "hashes": [root.dag_hash() for root in roots],
         "failures": [msg for check in benchmark.invariants if (msg := check(solved))],
         "profile": profiling.to_json(sampler.profile) if sampler else None,
-        # ru_maxrss is in kilobytes on Linux
-        "peak_rss": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
+        "peak_rss": _peak_rss(),
     }
+
+
+def _peak_rss() -> int:
+    # ru_maxrss is in kilobytes on Linux
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024
+
+
+class ReplayRequest(NamedTuple):
+    #: Directory with the problems of the benchmark
+    directory: str
+    #: Problem file and control files of each solve, as recorded in the dump
+    solves: List[Dict[str, Any]]
+    #: Seed of the shuffle of the problems
+    seed: int
+
+
+class ReplayError(Exception):
+    pass
+
+
+def replay(request: ReplayRequest) -> Dict[str, Any]:
+    """Load, ground and solve the dumped problems of a benchmark with the control files of this
+    Spack, as the driver does. Each problem is shuffled as by :class:`_TimedDriver`, so the seed of
+    the dumped sample gives clingo the same input as that sample.
+    """
+    timers, statistics = [], []
+    for n, solve in enumerate(request.solves):
+        path = os.path.join(request.directory, solve["problem"])
+        control_files = [os.path.join(SOLVER_DIR, name) for name in solve["control_files"]]
+        # The problem of the previous solve is released before this one is read
+        timer, stats = _solve_problem(_shuffled_problem(path, request.seed, n), control_files)
+        timers.append(_timings(timer))
+        statistics.append(_statistics(stats))
+    return {"timers": timers, "statistics": statistics, "peak_rss": _peak_rss()}
+
+
+def _shuffled_problem(path: str, seed: int, solve: int) -> str:
+    statements = dump.read_statements(path)
+    _seed_shuffle(seed, solve)
+    random.shuffle(statements)
+    return "\n".join(statements)
+
+
+def _solve_problem(
+    problem: str, control_files: List[str]
+) -> Tuple[spack.util.timer.Timer, Dict[str, Any]]:
+    """Load, ground and solve a problem with Spack's clingo settings. The shown symbols of each
+    model are extracted during the solve, as in a solve of the driver. Raises if there is no
+    model, or if the best one has errors.
+    """
+    timer = spack.util.timer.Timer()
+    control = spack.solver.compat.default_clingo_control()
+    with timer.measure("load"):
+        control.add("base", [], problem)
+        for path in control_files:
+            control.load(path)
+    with timer.measure("ground"):
+        control.ground([("base", [])])
+    models = []
+
+    def on_model(model):
+        models.append((model.cost, model.symbols(shown=True, terms=True)))
+
+    with timer.measure("solve"):
+        with control.solve(on_model=on_model, async_=True) as handle:
+            satisfiable = handle.get().satisfiable
+    timer.stop()
+    if not satisfiable:
+        raise ReplayError("the problem is unsatisfiable")
+    _, symbols = min(models)
+    errors = asp.extract_args(symbols, "error")
+    if errors:
+        raise ReplayError(f"the best model has {len(errors)} errors, e.g. {errors[0]}")
+    return timer, control.statistics
 
 
 def regenerate(payload: Tuple[str, str, str]) -> List[isolation.Regenerated]:

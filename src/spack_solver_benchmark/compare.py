@@ -1,7 +1,7 @@
 # Copyright Spack Project Developers. See COPYRIGHT file for details.
 #
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
-"""Comparison of two result files of ``spack solve-benchmark run``."""
+"""Comparison of two result files of ``spack solve-benchmark``."""
 
 import warnings
 from typing import Any, Dict, List, Set, Tuple
@@ -13,13 +13,18 @@ from scipy.stats import wilcoxon
 
 from .results import OK, TOOLS, ResultsError, format_name, read, tool_versions
 
-#: Phases timed by the solver driver that ``compare`` tests and plots
+#: Phases that ``compare`` tests and plots, among those the samples time
 PHASES = ("setup", "load", "ground", "solve")
-TIMING_COLS = [*PHASES, "total"]
 ALPHA = 0.05
 
-#: Metadata that must be equal for two result files to be comparable, with its description
-COMPARABLE = (("suite", "suite"), ("builtin", "builtin ref"), ("arch", "arch"))
+#: Metadata that must be equal for two result files to be comparable, with its description. Runs
+#: have no dump id.
+COMPARABLE = (
+    ("suite", "suite"),
+    ("builtin", "builtin ref"),
+    ("arch", "arch"),
+    ("dump_id", "replayed dump"),
+)
 
 Samples = List[Dict[str, Any]]
 
@@ -46,11 +51,15 @@ def sample_sums(samples: Samples, field: str, columns: List[str]) -> pd.DataFram
     return pd.DataFrame(rows, columns=["benchmark", *columns])
 
 
-def timings(samples: Samples) -> pd.DataFrame:
-    """Phase durations of the ok samples that were not profiled, summed over the driver calls of
-    each sample.
-    """
-    return sample_sums(samples, "timers", TIMING_COLS)
+def keys(samples: Samples, field: str) -> List[str]:
+    """Keys of ``field`` in any driver call of the samples, in the order they were recorded."""
+    return list(dict.fromkeys(k for s in samples for call in s[field] for k in call))
+
+
+def phases(samples: Samples) -> List[str]:
+    """Phases in :data:`PHASES` timed in the samples."""
+    timed = keys(samples, "timers")
+    return [p for p in PHASES if p in timed]
 
 
 def series(samples: Samples) -> Dict[Tuple[str, str], Dict[str, Any]]:
@@ -63,8 +72,8 @@ def series(samples: Samples) -> Dict[Tuple[str, str], Dict[str, Any]]:
         members.setdefault(s["series"], {})[s["benchmark"]] = s["params"]
     result: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for name, params in members.items():
-        keys = set().union(*params.values())
-        varying = sorted(k for k in keys if len({repr(p.get(k)) for p in params.values()}) > 1)
+        names = set().union(*params.values())
+        varying = sorted(k for k in names if len({repr(p.get(k)) for p in params.values()}) > 1)
         for x in varying:
             if not all(is_number(p.get(x)) for p in params.values()):
                 continue
@@ -84,8 +93,8 @@ def labels(samples: Samples) -> Dict[str, str]:
     same value in every benchmark.
     """
     params = {s["benchmark"]: (s["series"], s["params"]) for s in samples}
-    keys = set().union(*(p for _, p in params.values()))
-    varying = [k for k in keys if len({repr(p.get(k)) for _, p in params.values()}) > 1]
+    names = set().union(*(p for _, p in params.values()))
+    varying = [k for k in names if len({repr(p.get(k)) for _, p in params.values()}) > 1]
     return {
         benchmark: format_name(name, {k: v for k, v in p.items() if k in varying})
         for benchmark, (name, p) in params.items()
@@ -156,6 +165,11 @@ def compare(before_path: str, after_path: str, *, plot: str, share_y: bool = Tru
         if metadata.get("builtin_dirty"):
             raise ResultsError(f"{path} was run on a builtin checkout with uncommitted changes")
     check_comparable(before_meta, after_meta)
+    before_phases, after_phases = phases(before_samples), phases(after_samples)
+    if before_phases and after_phases and before_phases != after_phases:
+        raise ResultsError(
+            f"timed phases differ: {', '.join(before_phases)} vs {', '.join(after_phases)}"
+        )
 
     print("## Tool versions\n")
     _print_items(
@@ -171,17 +185,21 @@ def compare(before_path: str, after_path: str, *, plot: str, share_y: bool = Tru
     print("## Status changes\n")
     _print_items(status_changes(before_samples, after_samples))
 
-    print("## Hash changes\n")
     changed = hash_changes(before_samples, after_samples)
-    _print_items(changed)
+    if any(s["hashes"] for s in before_samples) or any(s["hashes"] for s in after_samples):
+        print("## Hash changes\n")
+        _print_items(changed)
+        print("## Ties between optimal solutions\n")
+        _print_items(
+            [f"`{name}` in `{before_path}`" for name in ties(before_samples)]
+            + [f"`{name}` in `{after_path}`" for name in ties(after_samples)]
+        )
+    else:
+        print("## Hash changes and ties\n\nNot recorded in either file.\n")
 
-    print("## Ties between optimal solutions\n")
-    _print_items(
-        [f"`{name}` in `{before_path}`" for name in ties(before_samples)]
-        + [f"`{name}` in `{after_path}`" for name in ties(after_samples)]
-    )
-
-    before_df, after_df = timings(before_samples), timings(after_samples)
+    columns = [*(before_phases or after_phases), "total"]
+    before_df = sample_sums(before_samples, "timers", columns)
+    after_df = sample_sums(after_samples, "timers", columns)
     common = sorted(set(before_df["benchmark"]) & set(after_df["benchmark"]))
     print("## Performance comparison\n")
     if common:
@@ -214,7 +232,7 @@ def _print_items(items: List[str]) -> None:
 
 
 def _medians(df: pd.DataFrame) -> pd.DataFrame:
-    return df.groupby("benchmark")[TIMING_COLS].median()
+    return df.groupby("benchmark").median()
 
 
 def _performance(before: pd.DataFrame, after: pd.DataFrame) -> Dict[str, Tuple[str, float]]:
@@ -223,7 +241,7 @@ def _performance(before: pd.DataFrame, after: pd.DataFrame) -> Dict[str, Tuple[s
     """
     significant: Dict[str, Tuple[str, float]] = {}
 
-    for field in TIMING_COLS:
+    for field in before.columns:
         comparison = pd.DataFrame({"median_before": before[field], "median_after": after[field]})
         comparison["ratio"] = comparison["median_after"] / comparison["median_before"]
         comparison["change_percent"] = (comparison["ratio"] - 1) * 100
@@ -285,20 +303,17 @@ def _plot_bars(
     *,
     share_y: bool,
 ) -> None:
+    """The total on top, and below it each phase but load."""
+    columns = [c for c in before_df.columns if c != "benchmark"]
     combined = pd.concat([before_df.assign(source=0), after_df.assign(source=1)])
     combined["benchmark"] = combined["benchmark"].map(names)
-    df = combined.groupby(["benchmark", "source"])[TIMING_COLS].describe()
+    df = combined.groupby(["benchmark", "source"])[columns].describe()
 
-    grid = fig.add_gridspec(2, 3)
-    setup_ax = fig.add_subplot(grid[1, 0])
-    sharey = setup_ax if share_y else None
-
-    axes = {
-        "total": fig.add_subplot(grid[0, :]),
-        "setup": setup_ax,
-        "ground": fig.add_subplot(grid[1, 1], sharey=sharey),
-        "solve": fig.add_subplot(grid[1, 2], sharey=sharey),
-    }
+    below = [c for c in columns if c not in ("load", "total")]
+    grid = fig.add_gridspec(2, 1)
+    axes = {"total": fig.add_subplot(grid[0])}
+    row = grid[1].subgridspec(1, len(below)).subplots(sharey=share_y, squeeze=False)[0]
+    axes.update(zip(below, row))
 
     for col, ax in axes.items():
         col_stats = df.xs(col, level=0, axis=1)
@@ -340,7 +355,7 @@ def _plot_series(
         for median, style, legend in zip(medians, ("-", "--"), (True, False)):
             points = sorted((values[b], b) for b in median.index if b in values)
             x = [value for value, _ in points]
-            for i, col in enumerate(TIMING_COLS):
+            for i, col in enumerate(median.columns):
                 y = [median.loc[b, col] for _, b in points]
                 label = col if legend else None
                 ax.plot(x, y, style, color=f"C{i}", marker="o", label=label)

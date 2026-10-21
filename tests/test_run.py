@@ -1,8 +1,8 @@
 # Copyright Spack Project Developers. See COPYRIGHT file for details.
 #
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
-"""End-to-end tests of ``spack solve-benchmark run`` and ``regenerate``, reading recipes from the
-builtin repository of the Spack running the tests.
+"""End-to-end tests of ``spack solve-benchmark run``, ``replay`` and ``regenerate``, reading
+recipes from the builtin repository of the Spack running the tests.
 """
 
 import shutil
@@ -335,3 +335,74 @@ def test_run_solves_in_the_config_scope_of_a_benchmark(statuses_suite, tmp_path)
         "ok",
     )
     assert sample["config"]["packages"] == {"zlib-ng": {"require": "@2.0.7"}}
+
+
+def test_replay_with_the_seed_of_the_dumped_sample_solves_the_same_problems(
+    statuses_suite, tmp_path
+):
+    """Replayed with the seed of the dumped sample, each problem is passed to clingo in the same
+    order as in the sample, so clingo makes the same choices. The samples of the run have random
+    seeds. when_possible solves the two versions of lz4 in two rounds, so it has two problems.
+    """
+    (tmp_path / "suites" / statuses_suite / "suite.py").write_text(KINDS_PY)
+    problems = str(tmp_path / "problems")
+    output = str(tmp_path / "run.json")
+    out = solve_benchmark("run", statuses_suite, "-n", "3", "--dump", problems, "-o", output)
+    assert f"wrote the problems of 3 benchmarks to {problems}" in out
+    run_metadata, samples = read(output)
+
+    replayed = str(tmp_path / "replay.json")
+    out = solve_benchmark("replay", problems, "--dumped-seed", "-n", "3", "-o", replayed)
+    assert f"dumped by Spack {run_metadata['spack']}" in out
+    metadata, replays = read(replayed)
+    assert metadata["replay"]["dump"] == problems
+    assert {k: metadata[k] for k in ("suite", "builtin", "arch")} == {
+        k: run_metadata[k] for k in ("suite", "builtin", "arch")
+    }
+
+    by_name = {s["benchmark"]: s for s in samples}
+    for replay in replays:
+        sample = by_name[replay["benchmark"]]
+        assert (replay["seed"], replay["status"]) == (sample["seed"], "ok")
+        assert replay["statistics"] == sample["statistics"]
+        for timer in replay["timers"]:
+            assert set(timer) == {"load", "ground", "solve", "total"}
+    assert {r["series"]: len(r["timers"]) for r in replays} == {
+        "together": 1,
+        "separately": 2,
+        "when_possible": 2,
+    }
+
+    out = solve_benchmark("report", replayed)
+    assert f"Replay of the dump in {problems}" in out
+
+
+def test_run_refuses_to_dump_into_a_directory_that_is_not_empty(statuses_suite, tmp_path):
+    (tmp_path / "problems").mkdir()
+    (tmp_path / "problems" / "dump.json").write_text("")
+    output = tmp_path / "a.json"
+    solve_benchmark(
+        "run",
+        statuses_suite,
+        "--dump",
+        str(tmp_path / "problems"),
+        "-o",
+        str(output),
+        fail_on_error=False,
+    )
+    assert "problems exists and is not an empty directory" in str(solve_benchmark.error)
+    assert not output.exists()
+
+
+def test_replay_refuses_a_seed_and_the_dumped_seed(tmp_path):
+    solve_benchmark(
+        "replay",
+        str(tmp_path),
+        "--seed",
+        "1",
+        "--dumped-seed",
+        "-o",
+        str(tmp_path / "a.json"),
+        fail_on_error=False,
+    )
+    assert "--seed and --dumped-seed cannot be used together" in str(solve_benchmark.error)

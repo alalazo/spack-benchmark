@@ -1,7 +1,7 @@
 # Copyright Spack Project Developers. See COPYRIGHT file for details.
 #
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
-"""Report on one result file of ``spack solve-benchmark run``: phase shares, growth per series,
+"""Report on one result file of ``spack solve-benchmark``: phase shares, growth per series,
 clingo statistics, ties and profile.
 """
 
@@ -14,8 +14,8 @@ import pandas as pd
 from tabulate import tabulate
 
 from . import profiling
-from .compare import Samples, is_number, sample_sums, series, ties
-from .results import OK, builtin_ref, read, tool_versions
+from .compare import Samples, is_number, keys, sample_sums, series, ties
+from .results import OK, builtin_ref, matches, read, tool_versions
 
 #: Number of functions in the profile table
 TOP = 20
@@ -26,13 +26,12 @@ def report(path: str, *, filter: Optional[str] = None, focus: Optional[str] = No
     ``focus`` the stacks of the profile with a frame matching it.
     """
     metadata, samples = read(path)
-    if filter:
-        samples = [s for s in samples if re.search(filter, s["benchmark"])]
+    samples = [s for s in samples if matches(filter, s["benchmark"])]
     # Tables list benchmarks by series, then by parameter values
     samples.sort(key=_benchmark_order)
     measured = [s for s in samples if s["status"] == OK]
     profiled = [s for s in measured if s["profile"]]
-    phases = [k for k in _keys(measured, "timers") if k != "total"]
+    phases = [k for k in keys(measured, "timers") if k != "total"]
     timings = sample_sums(measured, "timers", [*phases, "total"])
     timings["other"] = timings["total"] - timings[phases].sum(axis=1)
     groups = timings.groupby("benchmark", sort=False)
@@ -45,6 +44,9 @@ def report(path: str, *, filter: Optional[str] = None, focus: Optional[str] = No
         f"Spack {metadata.get('spack')}, {tool_versions(metadata)}. {len(samples)} samples, "
         f"{len(samples) - len(measured)} not ok, {len(profiled)} profiled.\n"
     )
+    replay = metadata.get("replay")
+    if replay:
+        print(f"Replay of the dump in {replay['dump']}, written by Spack {replay['spack']}.\n")
 
     print("## Phase shares (median)\n")
     _print_table(*_phase_shares(medians, counts, phases))
@@ -85,11 +87,6 @@ def _benchmark_order(sample: Dict[str, Any]) -> tuple:
     return sample["series"], values
 
 
-def _keys(samples: Samples, field: str) -> List[str]:
-    """Keys of ``field`` in any driver call of the samples, in the order they were recorded."""
-    return list(dict.fromkeys(k for s in samples for call in s[field] for k in call))
-
-
 def _phase_shares(medians: pd.DataFrame, counts: pd.Series, phases: List[str]):
     rows = []
     for name, median in medians.iterrows():
@@ -120,7 +117,7 @@ def _growth(
 
 
 def _statistics(samples: Samples):
-    columns = _keys(samples, "statistics")
+    columns = keys(samples, "statistics")
     medians = sample_sums(samples, "statistics", columns).groupby("benchmark", sort=False).median()
     rows = [[name, *(int(v) for v in row)] for name, row in medians.iterrows()]
     return ["benchmark", *columns], rows

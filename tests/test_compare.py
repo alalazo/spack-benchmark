@@ -3,7 +3,7 @@
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
 import pytest
 
-from spack_solver_benchmark.compare import compare, labels, series
+from spack_solver_benchmark.compare import PHASES, compare, labels, series
 from spack_solver_benchmark.profiling import to_json
 from spack_solver_benchmark.results import OK, TIMEOUT, ResultsError, ResultWriter, sample_record
 
@@ -16,8 +16,8 @@ METADATA = {
 }
 
 
-def ok(benchmark, total, hashes, *, series=None, params=None):
-    timers = {"setup": total / 4, "load": total / 4, "ground": total / 4, "solve": total / 4}
+def ok(benchmark, total, hashes, *, series=None, params=None, phases=PHASES):
+    timers = {phase: total / len(phases) for phase in phases}
     return sample_record(
         benchmark=benchmark,
         series=series or benchmark,
@@ -43,6 +43,7 @@ def write(path, samples, **metadata):
         ("builtin", "bbbb", "builtin ref differs: aaaa vs bbbb"),
         ("arch", "linux-ubuntu24.04-zen3", "arch differs"),
         ("suite", "other", "suite differs"),
+        ("dump_id", "1", "replayed dump differs: None vs 1"),
     ],
 )
 def test_refuses_files_with_different_inputs(tmp_path, key, value, message):
@@ -182,3 +183,27 @@ def test_labels_keep_only_the_parameters_that_vary():
         "hypre [kind=together, roots=1]": "hypre",
         "mfem [kind=together, roots=1, compilers=2]": "mfem [compilers=2]",
     }
+
+
+REPLAYED = ("load", "ground", "solve")
+
+
+def test_replays_are_compared_on_the_phases_they_time(tmp_path, capsys):
+    before = [ok(name, 1.0, [], phases=REPLAYED) for name in ("mfem", "hypre", "raja")]
+    after = [ok(name, 0.5, [], phases=REPLAYED) for name in ("mfem", "hypre", "raja")]
+    a = write(tmp_path / "a.json", before, dump_id="1")
+    b = write(tmp_path / "b.json", after, dump_id="1")
+    assert compare(a, b, plot=str(tmp_path / "plot.png")) == 0
+    out = capsys.readouterr().out
+    assert "**load**:" in out and "**solve**:" in out
+    assert "**setup**" not in out
+    assert "## Hash changes and ties\n\nNot recorded in either file." in out
+    assert (tmp_path / "plot.png").exists()
+
+
+def test_refuses_files_that_timed_other_phases(tmp_path):
+    a = write(tmp_path / "a.json", [ok("mfem", 1.0, [])])
+    b = write(tmp_path / "b.json", [ok("mfem", 1.0, [], phases=REPLAYED)])
+    message = "timed phases differ: setup, load, ground, solve vs load, ground, solve"
+    with pytest.raises(ResultsError, match=message):
+        compare(a, b, plot=str(tmp_path / "plot.png"))

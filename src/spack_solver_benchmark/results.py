@@ -1,13 +1,14 @@
 # Copyright Spack Project Developers. See COPYRIGHT file for details.
 #
 # SPDX-License-Identifier: (Apache-2.0 OR MIT)
-"""Result files of ``spack solve-benchmark run``.
+"""Result files of ``spack solve-benchmark run`` and ``replay``.
 
 A result file has one JSON record per line. The first record holds the metadata of the run, each
 of the following ones a sample, appended as soon as the sample completes.
 """
 
 import json
+import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 #: Version of the result file format
@@ -27,6 +28,11 @@ class ResultsError(Exception):
 def format_name(series: str, params: Dict[str, Any]) -> str:
     """Name of a benchmark, or of a group of benchmarks, made of a series and parameters."""
     return f"{series} [{', '.join(f'{k}={v}' for k, v in params.items())}]" if params else series
+
+
+def matches(pattern: Optional[str], name: str) -> bool:
+    """Whether a benchmark name matches the pattern of ``--filter``; any name matches None."""
+    return pattern is None or re.search(pattern, name) is not None
 
 
 def builtin_ref(commit: str, dirty: bool) -> str:
@@ -112,7 +118,7 @@ def read(path: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     except ValueError:
         records = []
     if not records or not isinstance(records[0], dict) or records[0].get("kind") != "metadata":
-        raise ResultsError(f"{path} is not a result file of 'spack solve-benchmark run'")
+        raise ResultsError(f"{path} is not a result file of 'spack solve-benchmark'")
     metadata, samples = records[0], records[1:]
     if metadata.get("format") != FORMAT:
         raise ResultsError(f"{path} has format {metadata.get('format')}, expected {FORMAT}")
