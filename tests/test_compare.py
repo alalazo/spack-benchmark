@@ -44,6 +44,7 @@ def write(path, samples, **metadata):
         ("arch", "linux-ubuntu24.04-zen3", "arch differs"),
         ("suite", "other", "suite differs"),
         ("dump_id", "1", "replayed dump differs: None vs 1"),
+        ("compilers", ["gcc@13.3.0/26zpexh"], "list of compilers differs"),
     ],
 )
 def test_refuses_files_with_different_inputs(tmp_path, key, value, message):

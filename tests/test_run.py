@@ -5,6 +5,7 @@
 recipes from the builtin repository of the Spack running the tests.
 """
 
+import pathlib
 import shutil
 
 import pytest
@@ -408,3 +409,86 @@ def test_replay_refuses_a_seed_and_the_dumped_seed(tmp_path):
         fail_on_error=False,
     )
     assert "--seed and --dumped-seed cannot be used together" in str(solve_benchmark.error)
+
+
+#: Declares the gcc of the host, read before statuses_suite patches the directory of the suites
+EXTERNAL_GCC = pathlib.Path(
+    spack_solver_benchmark.suite.find_suite("radiuss-externals").config_dir, "packages.yaml"
+).read_text()
+
+
+def declare_gcc(suite_dir, prefix="/usr"):
+    """Declare the gcc of radiuss-externals, with its prefix replaced, in the configuration of a
+    suite, in place of its glibc external.
+    """
+    (suite_dir / "config" / "packages.yaml").write_text(EXTERNAL_GCC.replace("/usr", prefix))
+
+
+def test_run_takes_the_compilers_declared_in_the_suite_config(statuses_suite, tmp_path):
+    """Without a compiler lockfile, the samples solve with the gcc of the host declared in the
+    suite configuration.
+    """
+    suite_dir = tmp_path / "suites" / statuses_suite
+    shutil.rmtree(suite_dir / "compilers")
+    declare_gcc(suite_dir)
+    (suite_dir / "suite.py").write_text(
+        SUITE_PY + 'SUITE.add(name="external", specs=["libpng"], kind="together",'
+        ' invariants=[satisfies("libpng %c=gcc@13.3.0")])\n'
+    )
+    output = str(tmp_path / "a.json")
+    out = solve_benchmark("run", statuses_suite, "--filter", "^external ", "-o", output)
+    metadata, (sample,) = read(output)
+    (compiler,) = metadata["compilers"]
+    assert compiler.startswith("gcc@13.3.0/")
+    assert f"compilers from suite config: {compiler}" in out
+    assert "from lockfile" not in out
+    assert sample["status"] == "ok"
+
+
+def test_run_records_the_compilers_of_the_lockfile_first(statuses_suite, tmp_path):
+    suite_dir = tmp_path / "suites" / statuses_suite
+    declare_gcc(suite_dir)
+    (suite_dir / "suite.py").write_text(
+        SUITE_PY + 'SUITE.add(name="any", specs=["zlib-ng"], kind="together")\n'
+    )
+    output = str(tmp_path / "a.json")
+    out = solve_benchmark("run", statuses_suite, "--filter", "^any ", "-o", output)
+    metadata, _ = read(output)
+    assert [c.split("/")[0] for c in metadata["compilers"]] == [
+        "gcc@13.5.0",
+        "gcc@14.4.0",
+        "gcc@13.3.0",
+    ]
+    assert (
+        f"2 compilers from lockfile, compilers from suite config: {metadata['compilers'][2]}"
+        in out
+    )
+
+
+def test_run_refuses_a_compiler_in_the_suite_config_that_does_not_run(statuses_suite, tmp_path):
+    declare_gcc(tmp_path / "suites" / statuses_suite, prefix=str(tmp_path / "nowhere"))
+    output = tmp_path / "a.json"
+    solve_benchmark("run", statuses_suite, "-o", str(output), fail_on_error=False)
+    error = str(solve_benchmark.error)
+    assert "warmup of suite statuses failed" in error
+    message = (
+        "compilers in the suite configuration do not run on this host, or have no detectable "
+        "libc: gcc@13.3.0"
+    )
+    assert message in error
+    assert not output.exists()
+
+
+def test_regenerate_concretizes_the_reuse_lockfile_with_the_compilers_in_the_suite_config(
+    statuses_suite, tmp_path
+):
+    suite_dir = tmp_path / "suites" / statuses_suite
+    shutil.rmtree(suite_dir / "compilers")
+    declare_gcc(suite_dir)
+    (suite_dir / "reuse").mkdir()
+    (suite_dir / "reuse" / "spack.yaml").write_text(REUSE_YAML)
+    out = solve_benchmark("regenerate", statuses_suite)
+    assert "wrote reuse/spack.lock, 2 roots" in out
+    assert "compilers/spack.lock" not in out
+    for root in spack.environment.Environment(str(suite_dir / "reuse")).concrete_roots():
+        assert root["c"].satisfies("gcc@13.3.0") and root["c"].external

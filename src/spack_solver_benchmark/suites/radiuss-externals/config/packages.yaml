@@ -1,0 +1,11 @@
+# The system gcc of Ubuntu 24.04. The solver runs it, so the suite needs it on the host.
+packages:
+  gcc:
+    externals:
+    - spec: gcc@13.3.0 languages:='c,c++,fortran'
+      prefix: /usr
+      extra_attributes:
+        compilers:
+          c: /usr/bin/gcc
+          cxx: /usr/bin/g++
+          fortran: /usr/bin/gfortran

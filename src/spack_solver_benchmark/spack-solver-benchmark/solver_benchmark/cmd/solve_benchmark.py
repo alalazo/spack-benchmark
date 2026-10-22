@@ -297,12 +297,12 @@ def run(args):
             raise SuiteError(f"warmup of suite {suite.name} failed: {_failure(outcome)[1]}")
         inputs = outcome.value
         tools = worker.tools()
-        compilers, reuse_set = len(inputs["compilers"]), inputs["reuse_set"]
+        lockfile, reuse_set = inputs["lockfile_compilers"], inputs["reuse_set"]
         for b in benchmarks:
-            if b.compilers is not None and b.compilers > compilers:
+            if b.compilers is not None and b.compilers > lockfile:
                 raise SuiteError(
                     f"benchmark '{b.name}' takes {b.compilers} compilers, the lockfile of "
-                    f"{suite.name} has {compilers}"
+                    f"{suite.name} has {lockfile}"
                 )
             if b.reuse is not None and b.reuse > reuse_set:
                 raise SuiteError(
@@ -310,11 +310,15 @@ def run(args):
                     f"of {suite.name} has {reuse_set} reusable specs"
                 )
         ref = recorded_ref("builtin", inputs)
-        reuse = "" if reuse_set is None else f", {reuse_set} specs in reuse lockfile"
-        tty.msg(
-            f"suite {suite.name}: {ref}, {inputs['arch']}, {compilers} compilers from "
-            f"lockfile{reuse}"
-        )
+        from_config = inputs["compilers"][lockfile:]
+        parts = [f"suite {suite.name}: {ref}", inputs["arch"]]
+        if lockfile:
+            parts.append(f"{lockfile} compilers from lockfile")
+        if from_config:
+            parts.append(f"compilers from suite config: {', '.join(from_config)}")
+        if reuse_set is not None:
+            parts.append(f"{reuse_set} specs in reuse lockfile")
+        tty.msg(", ".join(parts))
         tty.msg(tool_versions(tools))
         inputs = {"suite": suite.name, **inputs}
         metadata = _metadata(args, profile=args.profile, **inputs, **tools)
@@ -422,6 +426,8 @@ def report(args):
 def regenerate(args):
     """concretize the lockfiles of a suite again, in the configuration of the suite"""
     suite = find_suite(args.suite)
+    if not os.path.isdir(suite.compilers_dir) and not os.path.isdir(suite.reuse_dir):
+        raise SuiteError(f"suite {suite.name} has no lockfiles")
     builtin = _builtin(args)
     ref = checkout_ref("builtin", *isolation.checkout_state(builtin))
     tty.msg(f"Concretizing the lockfiles of suite {args.suite} with {ref}...")

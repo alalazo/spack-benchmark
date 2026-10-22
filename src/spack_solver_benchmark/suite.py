@@ -6,9 +6,10 @@
 A suite is a directory containing a ``suite.py`` module, which defines a module level ``SUITE``
 object, and the data files the suite needs:
 
-- ``config/``: a Spack configuration scope, setting e.g. the target granularity;
-- ``compilers/``: an environment whose ``spack.lock`` holds the concrete compilers offered for
-  reuse during every solve, in the order benchmarks take them;
+- ``config/``: a Spack configuration scope, setting e.g. the target granularity, and declaring
+  compilers as externals if the suite uses compilers of the host;
+- ``compilers/``: optionally, an environment whose ``spack.lock`` holds the concrete compilers
+  offered for reuse during every solve, in the order benchmarks take them;
 - ``reuse/``: optionally, an environment whose ``spack.lock`` holds the concrete specs that
   benchmarks with a ``reuse`` parameter take their reuse set from.
 
@@ -145,7 +146,7 @@ class Benchmark(NamedTuple):
 
 
 class Suite:
-    """A set of benchmarks sharing one configuration scope and one compiler lockfile."""
+    """A set of benchmarks sharing one configuration scope, and the compilers of the suite."""
 
     def __init__(self, *, description: str, platforms: Sequence[str]) -> None:
         self.description = description

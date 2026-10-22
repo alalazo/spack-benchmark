@@ -29,7 +29,12 @@ ALPHA = 0.05
 
 #: Metadata that must be equal for two result files to be comparable, with its description. Runs
 #: have no dump id.
-COMPARABLE = (("suite", "suite"), ("arch", "arch"), ("dump_id", "replayed dump"))
+COMPARABLE = (
+    ("suite", "suite"),
+    ("arch", "arch"),
+    ("compilers", "list of compilers"),
+    ("dump_id", "replayed dump"),
+)
 
 Samples = List[Dict[str, Any]]
 

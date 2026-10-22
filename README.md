@@ -19,13 +19,14 @@ List the suites:
 
 ```console
 $ spack solve-benchmark list
-compilers        solves with 1 to 8 compilers offered for reuse
-duplicates       solves under each duplicates strategy
-env-roots        RADIUSS packages solved as one environment, per solve kind
-propagation      variant propagation
-radiuss          RADIUSS packages, one solve each
-reuse            solves with 0 to 1900 specs of the E4S stack offered for reuse
-static-analysis  solves with static analysis off and on, under the requirements of E4S
+compilers          solves with 1 to 8 compilers offered for reuse
+duplicates         solves under each duplicates strategy
+env-roots          RADIUSS packages solved as one environment, per solve kind
+propagation        variant propagation
+radiuss            RADIUSS packages, one solve each
+radiuss-externals  RADIUSS packages, one solve each, with the system gcc as external compiler
+reuse              solves with 0 to 1900 specs of the E4S stack offered for reuse
+static-analysis    solves with static analysis off and on, under the requirements of E4S
 ```
 
 Run one, with 3 samples per benchmark and 4 samples at a time:
@@ -120,8 +121,11 @@ operating system, microarchitecture and `spack-packages` commit. Each worker rea
 - a scope of the run, with the builtin checkout, an empty store, and a misc cache shared by the
   workers of the run.
 
-The site, system and user configuration of the machine are ignored. The compilers come from a
-lockfile in the suite, and are offered for reuse in every solve.
+The site, system and user configuration of the machine are ignored. The compilers come from the
+suite: a lockfile of concrete compilers offered for reuse in every solve, externals declared in
+the configuration scope of the suite, or both. The solver runs external compilers to detect their
+libc, so the warmup fails if one of them does not run on the host, and caches their output in the
+misc cache.
 
 ### Samples
 
@@ -146,7 +150,7 @@ record per line, and the first record is the metadata of the run:
 - the suite, the host arch, and the configuration scopes;
 - the builtin commit, and whether its checkout had uncommitted changes;
 - the Spack commit, and whether its checkout had uncommitted changes;
-- the compilers in the lockfile;
+- the compilers of the suite, those of the lockfile first, and how many come from the lockfile;
 - the versions of clingo and Python.
 
 `run` fails if the builtin commit changes while it runs, or if a clean checkout gets uncommitted
@@ -214,13 +218,15 @@ the dump is not loaded, unless an `#include` in a loaded file names it.
 
 `compare` refuses two files:
 
-- from different suites or host archs;
+- from different suites or host archs, or with different compilers;
 - run on different builtin commits, or on a builtin checkout with uncommitted changes;
 - that timed different phases, such as a replay and a run;
 - replayed from different dumps.
 
 With `--packages-change`, the second condition is on the Spack commit instead, and a Spack outside
 a git checkout is refused too, see [A change to spack-packages](#a-change-to-spack-packages).
+The hash of an external compiler depends on its recipe, so files of a suite with external compilers
+are refused when the change is to the recipe of a compiler.
 
 It then prints, in markdown:
 
@@ -244,12 +250,15 @@ A suite is a directory under `src/spack_solver_benchmark/suites/`:
 suites/radiuss/
   suite.py         defines SUITE
   config/          configuration scope of the suite
-  compilers/       spack.yaml and spack.lock of the compilers offered for reuse
+  compilers/       optional, spack.yaml and spack.lock of the compilers offered for reuse
   reuse/           optional, spack.yaml and spack.lock of the specs a benchmark can reuse
 ```
 
 `config/` and `compilers/` can be symlinks to those of another suite, as in `propagation`, which
 shares both with `radiuss`.
+
+A suite without `compilers/` declares its compilers as externals in `config/packages.yaml`, as
+`radiuss-externals` does with the system gcc of Ubuntu 24.04. A suite can have both.
 
 ### Benchmarks
 
@@ -337,6 +346,8 @@ $ spack solve-benchmark regenerate reuse
 
 - The reuse environment is concretized with the compilers of the new compiler lockfile offered
   for reuse.
+- A suite without a compiler lockfile concretizes its reuse environment with the compilers in
+  its configuration.
 - Compilers on the host are never detected, so the compiler environment has to declare the
   compiler that builds the others as an external. Its roots must not be externals, since the
   suite scope does not declare them.

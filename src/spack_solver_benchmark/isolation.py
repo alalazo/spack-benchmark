@@ -16,6 +16,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 import spack.binary_distribution
 import spack.caches
 import spack.cmd
+import spack.compilers.config
 import spack.config
 import spack.context
 import spack.environment
@@ -73,8 +74,8 @@ def spack_state() -> Tuple[Optional[str], bool]:
 
 
 def copy_environments(suite: Suite, run_dir: str) -> None:
-    """Copy the compiler environment of the suite, and its reuse environment if it has one, to
-    the run directory, since reading an environment writes a lock file next to it.
+    """Copy the compiler and reuse environments of the suite, those it has, to the run directory,
+    since reading an environment writes a lock file next to it.
     """
     for source, destination in (
         (suite.compilers_dir, _compilers_env(run_dir)),
@@ -94,9 +95,25 @@ def _reuse_env(run_dir: str) -> str:
 
 def lockfile_compilers(run_dir: str) -> List[spack.spec.Spec]:
     """Concrete compilers in the lockfile copied to the run directory, in the order of the roots
-    of the environment.
+    of the environment. Empty if the suite has no compiler lockfile.
     """
+    if not os.path.isdir(_compilers_env(run_dir)):
+        return []
     return spack.environment.Environment(_compilers_env(run_dir)).concrete_roots()
+
+
+def config_compilers(context: spack.context.SpackContext) -> List[spack.spec.Spec]:
+    """Compilers declared as externals in the configuration. The solver runs each of them, which
+    writes their output to the misc cache. Raises if the solver leaves one out.
+    """
+    _, rejected = spack.solver.asp.possible_compilers(context=context)
+    if rejected:
+        names = ", ".join(sorted(c.format("{name}{@version}") for c in rejected))
+        raise SuiteError(
+            "compilers in the suite configuration do not run on this host, or have no "
+            f"detectable libc: {names}"
+        )
+    return spack.compilers.config.all_compilers_from(context.config, repo=context.repo)
 
 
 def lockfile_reuse_set(
@@ -198,14 +215,16 @@ def warm_misc_cache(context: spack.context.SpackContext) -> None:
 
 def describe(context: spack.context.SpackContext, run_dir: str) -> Dict[str, Any]:
     """Inputs of the problem that come from the host, the checkout of the builtin repo and the
-    lockfiles of the suite.
+    suite. Raises if the compilers of the suite are not usable.
     """
-    builtin_repo = context.repo.get_repo("builtin").root
-    commit, dirty = checkout_state(builtin_repo)
-    compilers = lockfile_compilers(run_dir)
-    for compiler in compilers:
+    lockfile, config = lockfile_compilers(run_dir), config_compilers(context)
+    for compiler in lockfile:
         if compiler.external:
             raise SuiteError(f"the compiler lockfile has an external root, {compiler}")
+    if not lockfile and not config:
+        raise SuiteError("the suite has no compiler lockfile and declares no compilers")
+    builtin_repo = context.repo.get_repo("builtin").root
+    commit, dirty = checkout_state(builtin_repo)
     reuse_set = lockfile_reuse_set(context, run_dir)
 
     # The host microarchitecture is in the problem even with generic target granularity
@@ -216,7 +235,8 @@ def describe(context: spack.context.SpackContext, run_dir: str) -> Dict[str, Any
         "builtin_repo": builtin_repo,
         "arch": f"{platform.name}-{platform.default_os}-{platform.default}",
         "scopes": [scope.name for scope in context.config.scopes.values()],
-        "compilers": [c.format("{name}{@version}{/hash:7}") for c in compilers],
+        "compilers": [c.format("{name}{@version}{/hash:7}") for c in lockfile + config],
+        "lockfile_compilers": len(lockfile),
         "reuse_set": None if reuse_set is None else len(reuse_set),
     }
 
@@ -237,13 +257,15 @@ def regenerate(suite: Suite, run_dir: str, builtin: str) -> List[Regenerated]:
     """
     copy_environments(suite, run_dir)
     context = bind(suite, run_dir, builtin)
-    envs = [(_concretize_env(_compilers_env(run_dir)), suite.compilers_dir)]
-    if os.path.isdir(suite.reuse_dir):
+    envs = []
+    if os.path.isdir(suite.compilers_dir):
+        envs.append((_concretize_env(_compilers_env(run_dir)), suite.compilers_dir))
         compilers = {"type": "environment", "path": _compilers_env(run_dir)}
         context.config.push_scope(
             InternalConfigScope("regenerate", {"concretizer": {"reuse": {"from": [compilers]}}}),
             priority=ConfigScopePriority.COMMAND_LINE,
         )
+    if os.path.isdir(suite.reuse_dir):
         envs.append((_concretize_env(_reuse_env(run_dir)), suite.reuse_dir))
 
     result = []

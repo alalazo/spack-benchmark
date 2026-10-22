@@ -53,13 +53,13 @@ STATISTICS = {
 def warmup(payload: Tuple[str, str, str]) -> Dict[str, Any]:
     """Prepare the run directory, and warm its misc cache.
 
-    Returns the inputs of the problem that come from the host and the builtin checkout.
+    Returns the inputs of the problem that come from the host, the builtin checkout and the suite.
     """
     suite_path, run_dir, builtin = payload
     suite = load_suite(suite_path)
     isolation.copy_environments(suite, run_dir)
     context = isolation.bind(suite, run_dir, builtin)
-    # describe checks the lockfile, so a bad one fails before the indexes are built
+    # describe checks the compilers, so a bad one fails before the indexes are built
     inputs = isolation.describe(context, run_dir)
     isolation.warm_misc_cache(context)
     return inputs
