@@ -285,3 +285,12 @@ def regenerate(payload: Tuple[str, str, str]) -> List[isolation.Regenerated]:
     importlib.import_module(NO_COMPILER_DETECTION)
     suite_path, run_dir, builtin = payload
     return isolation.regenerate(load_suite(suite_path), run_dir, builtin)
+
+
+def detect_compilers(payload: Tuple[str, str, str]) -> List[str]:
+    """Write the compilers in ``PATH`` to the scope of a suite declaring none, and return their
+    names. The calling process must not be a daemon.
+    """
+    suite_path, run_dir, builtin = payload
+    context = isolation.bind(load_suite(suite_path), run_dir, builtin)
+    return [c.format("{name}{@version}") for c in isolation.detect_compilers(context)]

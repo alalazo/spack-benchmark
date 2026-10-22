@@ -267,7 +267,11 @@ def suite_names() -> List[str]:
 
 
 def find_suite(name: str) -> Suite:
-    """Load a suite shipped with the extension, by name."""
+    """Load a suite from its directory if the argument contains a path separator, otherwise a
+    suite shipped with the extension, by name.
+    """
+    if os.sep in name:
+        return load_suite(name)
     if name not in suite_names():
         raise SuiteError(f"no suite named '{name}', available: {', '.join(suite_names())}")
     return load_suite(os.path.join(SUITES_DIR, name))

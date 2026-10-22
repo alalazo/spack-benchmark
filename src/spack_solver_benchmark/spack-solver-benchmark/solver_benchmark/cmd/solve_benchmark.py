@@ -18,7 +18,7 @@ from spack.util.tty.color import cescape, colorize
 # Functions run in worker processes live in the importable ``spack_solver_benchmark`` package,
 # since this module is loaded under a synthetic ``spack.extensions.*`` name that a fresh worker
 # cannot import.
-from spack_solver_benchmark import dump, isolation, runner, worker
+from spack_solver_benchmark import dump, import_env, isolation, runner, worker
 from spack_solver_benchmark.compare import compare as compare_files
 from spack_solver_benchmark.compare import ties
 from spack_solver_benchmark.report import report as report_file
@@ -36,7 +36,7 @@ from spack_solver_benchmark.results import (
     sample_record,
     tool_versions,
 )
-from spack_solver_benchmark.suite import SuiteError, find_suite, suite_names
+from spack_solver_benchmark.suite import SuiteError, find_suite, load_suite, suite_names
 
 level = "long"
 section = "developer"
@@ -48,6 +48,9 @@ WARMUP_TIMEOUT = 600.0
 #: Modules imported once by the forkserver, instead of by every worker
 PRELOAD = ["spack_solver_benchmark.worker"]
 
+#: Help of the arguments naming a suite
+SUITE_HELP = "name of a suite, or path to a suite directory (e.g., ./issue-12345)"
+
 #: Color of each sample status in the progress lines of ``run``
 STATUS_COLOR = {OK: "@g", TIMEOUT: "@y", ERROR: "@r", INVARIANT_FAILED: "@r"}
 
@@ -58,7 +61,7 @@ def setup_parser(subparser: argparse.ArgumentParser):
     sp.add_parser("list", help=list_suites.__doc__)
 
     run_parser = sp.add_parser("run", help=run.__doc__)
-    run_parser.add_argument("suite", help="name of the suite to run")
+    run_parser.add_argument("suite", help=SUITE_HELP)
     _add_sample_arguments(run_parser)
     _add_builtin_argument(run_parser)
     run_parser.add_argument(
@@ -83,8 +86,16 @@ def setup_parser(subparser: argparse.ArgumentParser):
     )
 
     regenerate_parser = sp.add_parser("regenerate", help=regenerate.__doc__)
-    regenerate_parser.add_argument("suite", help="name of the suite")
+    regenerate_parser.add_argument("suite", help=SUITE_HELP)
     _add_builtin_argument(regenerate_parser)
+
+    import_parser = sp.add_parser("import-env", help=import_environment.__doc__)
+    import_parser.add_argument("env", help="spack.yaml of the environment, or its directory")
+    import_parser.add_argument(
+        "directory",
+        help="new or empty directory to write the suite to, whose name is the name of the suite",
+    )
+    _add_builtin_argument(import_parser)
 
     compare_parser = sp.add_parser("compare", help=compare.__doc__)
     compare_parser.add_argument("before", help="first result file (e.g., develop.json)")
@@ -437,12 +448,28 @@ def regenerate(args):
         tty.msg(f"wrote {written.lockfile}, {written.roots} roots, {written.specs} specs")
 
 
+def import_environment(args):
+    """write a suite solving the roots of an environment, in the configuration this Spack sees"""
+    builtin = _builtin(args)
+    env = import_env.read(args.env, spack.config.CONFIG)
+    with import_env.suite_directory(args.directory) as staging:
+        import_env.write(staging, env)
+        with tempfile.TemporaryDirectory(prefix="spack-benchmark-") as run_dir:
+            detected = runner.call(worker.detect_compilers, (staging, run_dir, builtin))
+    if detected:
+        tty.msg(f"the configuration declares no compilers, detected: {', '.join(detected)}")
+    tty.msg(f"wrote {args.directory}: {', '.join(load_suite(args.directory).benchmarks)}")
+    ref = checkout_ref("builtin", *isolation.checkout_state(builtin))
+    tty.msg(f"imported with {ref}, run it with --builtin at that commit to solve the same problem")
+
+
 def solve_benchmark(parser, args):
     action = {
         "list": list_suites,
         "run": run,
         "replay": replay,
         "regenerate": regenerate,
+        "import-env": import_environment,
         "compare": compare,
         "report": report,
     }

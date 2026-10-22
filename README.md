@@ -108,6 +108,31 @@ $ spack solve-benchmark run radiuss --filter '^mfem ' --seed 3231483282 -o again
 If the sample was dumped, `replay --dumped-seed --filter NAME` solves the dumped problem with the
 same order of facts, without running setup.
 
+### A slow environment
+
+Import the environment as a suite on the machine where it is slow, then run the suite by its path:
+
+```console
+$ spack solve-benchmark import-env ~/envs/slow/spack.yaml ~/suites/slow
+==> wrote /home/me/suites/slow: slow [kind=when_possible, roots=42]
+==> imported with builtin@14d4cfe7a8195d714b09d67dd2a104c4cd2ea867, run it with --builtin at that commit to solve the same problem
+$ spack solve-benchmark run ~/suites/slow -r 3 -o slow.json
+```
+
+The suite solves the problem `spack -e ~/envs/slow concretize -f` solves on that machine:
+
+- the roots of the environment and its `concretizer:unify` become one benchmark;
+- the configuration above Spack's defaults (system, site and user scopes, the environment and its
+  includes, `-C` and `-c`) is merged into the scope of the suite, keeping only the `concretizer`,
+  `packages` and `toolchains` sections;
+- if that configuration declares no compilers, those in `PATH` are detected and written to it.
+
+The directory must be new or empty, and its name is the name of the suite. Import refuses
+environments with spec groups, `develop`, `include_concrete`, or repositories other than builtin,
+and keys that append or prepend to lower scopes (`-:`, `+:`), whose order one scope cannot give.
+The suite runs only where its compilers run, and the specs of the store and build caches are not
+offered for reuse.
+
 ## How it works
 
 ### What a run solves
@@ -259,6 +284,9 @@ shares both with `radiuss`.
 
 A suite without `compilers/` declares its compilers as externals in `config/packages.yaml`, as
 `radiuss-externals` does with the system gcc of Ubuntu 24.04. A suite can have both.
+
+A suite can also be a directory anywhere else, such as one written by `import-env`: `run` and
+`regenerate` load it from its path when the argument contains a `/`.
 
 ### Benchmarks
 

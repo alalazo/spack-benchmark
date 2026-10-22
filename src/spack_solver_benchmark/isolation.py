@@ -116,6 +116,17 @@ def config_compilers(context: spack.context.SpackContext) -> List[spack.spec.Spe
     return spack.compilers.config.all_compilers_from(context.config, repo=context.repo)
 
 
+def detect_compilers(context: spack.context.SpackContext) -> List[spack.spec.Spec]:
+    """Detect the compilers in ``PATH`` and write them as externals to the suite scope, if the
+    configuration declares none, as concretization does. Returns the detected compilers.
+    """
+    if spack.compilers.config.all_compilers_from(context.config, repo=context.repo):
+        return []
+    return spack.compilers.config.find_compilers(
+        config=context.config, repo=context.repo, scope="suite"
+    )
+
+
 def lockfile_reuse_set(
     context: spack.context.SpackContext, run_dir: str
 ) -> Optional[List[spack.spec.Spec]]:
@@ -150,10 +161,9 @@ def reuse_factory(specs: List[spack.spec.Spec]) -> SpecFiltersFactory:
     return factory
 
 
-def _configuration(
-    suite: Suite, run_dir: str, builtin: str, benchmark_scope: Optional[Dict[str, Any]]
-) -> spack.config.Configuration:
-    config = spack.config.create_from(
+def default_scopes() -> List[Tuple[ConfigScopePriority, spack.config.ConfigScope]]:
+    """Scopes of Spack's defaults, with their priority."""
+    return [
         (
             ConfigScopePriority.DEFAULTS,
             InternalConfigScope("_builtin", spack.config.CONFIG_DEFAULTS),
@@ -162,6 +172,14 @@ def _configuration(
             ConfigScopePriority.DEFAULTS,
             DirectoryConfigScope(*spack.config.CONFIGURATION_DEFAULTS_PATH),
         ),
+    ]
+
+
+def _configuration(
+    suite: Suite, run_dir: str, builtin: str, benchmark_scope: Optional[Dict[str, Any]]
+) -> spack.config.Configuration:
+    config = spack.config.create_from(
+        *default_scopes(),
         (ConfigScopePriority.CONFIG_FILES, DirectoryConfigScope("suite", suite.config_dir)),
     )
     if benchmark_scope:
@@ -176,8 +194,9 @@ def _configuration(
         },
         "repos": {"builtin": {"destination": builtin}},
         "concretizer": {
-            # Only the compilers passed to the solver by the worker, and externals, are reused
-            "reuse": {"from": []},
+            # Only the compilers passed to the solver by the worker, and externals, are reused.
+            # The trailing colon replaces the sources of the suite scope instead of adding to them.
+            "reuse": {"from:": []},
             "concretization_cache": {"enable": False},
             "timeout": 0,
         },
